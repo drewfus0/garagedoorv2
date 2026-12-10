@@ -1,0 +1,498 @@
+#include "local_api.h"
+
+#include <ArduinoJson.h>
+#include <ESP8266WiFi.h>
+
+#include "version.h"
+
+namespace {
+const char *encryptionToStr(uint8_t enc) {
+    switch (enc) {
+        case ENC_TYPE_NONE: return "open";
+        case ENC_TYPE_WEP:  return "wep";
+        case ENC_TYPE_TKIP: return "wpa";
+        case ENC_TYPE_CCMP: return "wpa2";
+        case ENC_TYPE_AUTO: return "wpa_wpa2";
+        default:            return "unknown";
+    }
+}
+
+// Minimal local setup/control UI served from flash (PROGMEM).
+// Uses sessionStorage for localSecret, textContent-only DOM updates, and
+// HMAC-SHA256 challenge-response (Web Crypto with pure-JS fallback over HTTP LAN/AP).
+const char LOCAL_UI_HTML[] PROGMEM = R"rawliteral(<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Garage Door Controller</title>
+<style>
+:root{font-family:system-ui,-apple-system,sans-serif;color-scheme:dark light}
+body{max-width:520px;margin:1.5rem auto;padding:0 1rem;line-height:1.45}
+.card{border:1px solid #8884;border-radius:10px;padding:1rem;margin-bottom:1rem}
+label{display:block;font-size:.9rem;margin-top:.5rem}
+input,button{font:inherit;padding:.5rem .7rem;border-radius:6px;border:1px solid #8886}
+input{width:100%;box-sizing:border-box;margin-top:.2rem}
+button{cursor:pointer;margin-top:.6rem}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.pill{display:inline-block;padding:.2rem .6rem;border-radius:999px;background:#8883;font-weight:600}
+pre{overflow:auto;font-size:.82rem;background:#8882;padding:.5rem;border-radius:6px}
+</style>
+</head>
+<body>
+<h1 id="title">Garage Door</h1>
+<div class="card">
+  <div class="row"><strong>Device:</strong> <span id="devId">-</span> <span class="pill" id="mode">-</span></div>
+  <div class="row" style="margin-top:.4rem"><strong>Door:</strong> <span class="pill" id="door">unknown</span> <span id="meta"></span></div>
+  <div class="row">
+    <button id="btnToggle" type="button">Toggle Garage Door</button>
+    <button id="btnRefresh" type="button">Refresh Status</button>
+  </div>
+</div>
+<div class="card">
+  <h3>Local Secret</h3>
+  <label>64-char Hex Secret (stored in sessionStorage only)
+    <input id="secret" type="password" autocomplete="off" placeholder="Paste device localSecret">
+  </label>
+  <button id="btnSaveSecret" type="button">Use Secret</button>
+</div>
+<div class="card">
+  <h3>WiFi Networks</h3>
+  <div id="netList"></div>
+  <label>SSID <input id="ssid" type="text" autocomplete="off"></label>
+  <label>Password (blank keeps existing on update) <input id="pass" type="password" autocomplete="off"></label>
+  <div class="row">
+    <button id="btnAddWifi" type="button">Save WiFi</button>
+    <button id="btnScan" type="button">Scan</button>
+  </div>
+  <pre id="scanOut" hidden></pre>
+</div>
+<pre id="log">Ready.</pre>
+<script>
+const $=id=>document.getElementById(id);
+const log=m=>{$("log").textContent=String(m)};
+const enc=s=>new TextEncoder().encode(s);
+const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,"0")).join("");
+
+// Compact pure-JS SHA-256 + HMAC-SHA256 fallback for non-HTTPS LAN/AP origins.
+const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+const rotr=(x,n)=>(x>>>n)|(x<<(32-n));
+function sha256(msg){
+  const l=msg.length,n=((l+9+63)&~63),b=new Uint8Array(n);b.set(msg);b[l]=0x80;
+  const dv=new DataView(b.buffer);dv.setUint32(n-8,Math.floor(l/0x20000000),false);dv.setUint32(n-4,(l<<3)>>>0,false);
+  let h=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const w=new Uint32Array(64);
+  for(let o=0;o<n;o+=64){
+    for(let i=0;i<16;i++)w[i]=dv.getUint32(o+i*4,false);
+    for(let i=16;i<64;i++){const s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>>3),s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>>10);w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;}
+    let[a,b0,c,d,e,f,g,h0]=h;
+    for(let i=0;i<64;i++){const S1=rotr(e,6)^rotr(e,11)^rotr(e,25),ch=(e&f)^(~e&g),t1=(h0+S1+ch+K[i]+w[i])>>>0,S0=rotr(a,2)^rotr(a,13)^rotr(a,22),mj=(a&b0)^(a&c)^(b0&c),t2=(S0+mj)>>>0;h0=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b0;b0=a;a=(t1+t2)>>>0;}
+    h=[(h[0]+a)>>>0,(h[1]+b0)>>>0,(h[2]+c)>>>0,(h[3]+d)>>>0,(h[4]+e)>>>0,(h[5]+f)>>>0,(h[6]+g)>>>0,(h[7]+h0)>>>0];
+  }
+  const out=new Uint8Array(32),od=new DataView(out.buffer);h.forEach((v,i)=>od.setUint32(i*4,v,false));return out;
+}
+async function hmacHex(secret,msg){
+  const kBytes=enc(secret),mBytes=enc(msg);
+  if(window.crypto&&window.crypto.subtle){
+    const key=await crypto.subtle.importKey("raw",kBytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    return toHex(new Uint8Array(await crypto.subtle.sign("HMAC",key,mBytes)));
+  }
+  let kb=kBytes.length>64?sha256(kBytes):kBytes;const k=new Uint8Array(64);k.set(kb);
+  const ip=new Uint8Array(64+mBytes.length),op=new Uint8Array(96);
+  for(let i=0;i<64;i++){ip[i]=k[i]^0x36;op[i]=k[i]^0x5c;}
+  ip.set(mBytes,64);op.set(sha256(ip),64);return toHex(sha256(op));
+}
+async function signedFetch(method,path,obj){
+  const secret=sessionStorage.getItem("localSecret")||"";
+  if(!secret)throw new Error("Enter localSecret first");
+  const ch=await (await fetch("/api/v1/challenge")).json();
+  const body=obj!==undefined?JSON.stringify(obj):"";
+  const sig=await hmacHex(secret,method+"\n"+path+"\n"+ch.nonce+"\n"+body);
+  const res=await fetch(path,{method,headers:{"Content-Type":"application/json","X-Nonce":ch.nonce,"X-Signature":sig},body:method==="GET"?undefined:body});
+  const data=await res.json();
+  if(!res.ok)throw new Error(data.error||("HTTP "+res.status));
+  return data;
+}
+async function loadInfo(){
+  const info=await (await fetch("/api/v1/info")).json();
+  $("title").textContent=info.name||"Garage Door";
+  $("devId").textContent=info.deviceId+" (v"+info.firmwareVersion+")";
+  $("mode").textContent=info.mode;
+}
+async function refreshAll(){
+  await loadInfo();
+  if(!sessionStorage.getItem("localSecret"))return;
+  const st=await signedFetch("GET","/api/v1/status");
+  $("door").textContent=st.doorState;
+  $("meta").textContent="IP "+st.ip+" | RSSI "+st.rssi+" dBm | Up "+st.uptimeSec+"s";
+  const wl=await signedFetch("GET","/api/v1/wifi/networks");
+  const box=$("netList");box.textContent="";
+  (wl.networks||[]).forEach(n=>{
+    const row=document.createElement("div");row.className="row";
+    const span=document.createElement("span");span.textContent=n.ssid+(n.enabled?"":" (disabled)");
+    const del=document.createElement("button");del.type="button";del.textContent="Remove";
+    del.onclick=async()=>{try{await signedFetch("DELETE","/api/v1/wifi/networks",{ssid:n.ssid});log("Removed "+n.ssid);await refreshAll();}catch(e){log(e.message);}};
+    row.append(span,del);box.append(row);
+  });
+}
+$("secret").value=sessionStorage.getItem("localSecret")||"";
+$("btnSaveSecret").onclick=()=>{sessionStorage.setItem("localSecret",$("secret").value.trim());refreshAll().then(()=>log("Authenticated")).catch(e=>log(e.message));};
+$("btnRefresh").onclick=()=>refreshAll().then(()=>log("Refreshed")).catch(e=>log(e.message));
+$("btnToggle").onclick=()=>signedFetch("POST","/api/v1/toggle",{}).then(r=>log("Toggle: "+JSON.stringify(r))).catch(e=>log(e.message));
+$("btnAddWifi").onclick=()=>signedFetch("POST","/api/v1/wifi/networks",{ssid:$("ssid").value.trim(),password:$("pass").value,enabled:true}).then(r=>{log("Saved WiFi");$("pass").value="";return refreshAll();}).catch(e=>log(e.message));
+$("btnScan").onclick=()=>signedFetch("GET","/api/v1/wifi/scan").then(r=>{$("scanOut").hidden=false;$("scanOut").textContent=JSON.stringify(r.networks,null,2);}).catch(e=>log(e.message));
+refreshAll().catch(e=>log(e.message));
+</script>
+</body>
+</html>
+)rawliteral";
+} // namespace
+
+LocalApi::LocalApi() : server_(80) {}
+
+void LocalApi::begin(
+    ConfigStore *store,
+    WifiService *wifi,
+    RelayController *relay,
+    DoorSensor *sensor) {
+    store_ = store;
+    wifi_ = wifi;
+    relay_ = relay;
+    sensor_ = sensor;
+    hmac_auth_init(&hmac_, HMAC_DEFAULT_TTL_MS);
+
+    server_.collectHeaders("X-Nonce", "X-Signature");
+
+    server_.on("/", HTTP_GET, [this]() { handleRoot(); });
+    server_.on("/api/v1/info", HTTP_GET, [this]() { handleInfo(); });
+    server_.on("/api/v1/challenge", HTTP_GET, [this]() { handleChallenge(); });
+    server_.on("/api/v1/status", HTTP_GET, [this]() { handleStatus(); });
+    server_.on("/api/v1/toggle", HTTP_POST, [this]() { handleToggle(); });
+    server_.on("/api/v1/wifi/networks", HTTP_GET, [this]() { handleWifiList(); });
+    server_.on("/api/v1/wifi/scan", HTTP_GET, [this]() { handleWifiScan(); });
+    server_.on("/api/v1/wifi/networks", HTTP_POST, [this]() { handleWifiUpsert(); });
+    server_.on("/api/v1/wifi/networks", HTTP_DELETE, [this]() { handleWifiDelete(); });
+    server_.on("/api/v1/device", HTTP_POST, [this]() { handleDeviceUpdate(); });
+    server_.on("/api/v1/ota/update", HTTP_POST, [this]() { handleOtaUpdate(); });
+    server_.onNotFound([this]() { handleNotFound(); });
+
+    server_.begin();
+    Serial.println(F("[api] Local HTTP JSON API listening on port 80"));
+}
+
+void LocalApi::loop() {
+    server_.handleClient();
+}
+
+bool LocalApi::consumeOtaRequested() {
+    bool req = otaRequested_;
+    otaRequested_ = false;
+    return req;
+}
+
+void LocalApi::sendJson(int statusCode, const String &json) {
+    server_.sendHeader(F("Cache-Control"), F("no-store"));
+    server_.sendHeader(F("X-Content-Type-Options"), F("nosniff"));
+    server_.send(statusCode, F("application/json"), json);
+}
+
+void LocalApi::sendError(int statusCode, const char *code, const char *message) {
+    JsonDocument doc;
+    doc["error"] = code;
+    doc["message"] = message;
+    String out;
+    serializeJson(doc, out);
+    sendJson(statusCode, out);
+}
+
+bool LocalApi::verifyHmac(const char *method, const char *path, const String &body) {
+    String nonce = server_.header(F("X-Nonce"));
+    String sig = server_.header(F("X-Signature"));
+    const String &secret = store_->config().localSecret;
+
+    bool ok = hmac_auth_verify_request(
+        &hmac_,
+        secret.c_str(),
+        method,
+        path,
+        nonce.c_str(),
+        body.c_str(),
+        body.length(),
+        sig.c_str(),
+        millis());
+
+    if (!ok) {
+        sendError(401, "unauthorized", "Invalid or expired HMAC challenge signature");
+        return false;
+    }
+    return true;
+}
+
+void LocalApi::handleRoot() {
+    server_.sendHeader(F("Cache-Control"), F("no-store"));
+    server_.sendHeader(F("X-Content-Type-Options"), F("nosniff"));
+    server_.send_P(200, PSTR("text/html; charset=utf-8"), LOCAL_UI_HTML);
+}
+
+void LocalApi::handleInfo() {
+    const DeviceConfig &cfg = store_->config();
+    JsonDocument doc;
+    doc["deviceId"] = cfg.deviceId;
+    doc["name"] = cfg.name;
+    doc["firmwareVersion"] = FIRMWARE_VERSION;
+    doc["apiVersion"] = LOCAL_API_VERSION;
+    doc["mode"] = wifi_->modeStr();
+
+    String out;
+    serializeJson(doc, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleChallenge() {
+    uint8_t rnd[HMAC_NONCE_BYTES];
+    ConfigStore::fillRandomBytes(rnd, sizeof(rnd));
+
+    char nonceHex[HMAC_NONCE_HEX_LEN + 1];
+    hmac_auth_issue_nonce(&hmac_, rnd, millis(), nonceHex);
+
+    JsonDocument doc;
+    doc["nonce"] = nonceHex;
+    doc["expiresInSec"] = HMAC_DEFAULT_TTL_MS / 1000U;
+
+    String out;
+    serializeJson(doc, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleStatus() {
+    if (!verifyHmac("GET", "/api/v1/status", String())) {
+        return;
+    }
+
+    uint32_t nowMs = millis();
+    JsonDocument doc;
+    doc["doorState"] = door_sensor_state_str(door_sensor_state(sensor_));
+    doc["uptimeSec"] = nowMs / 1000U;
+    doc["freeHeap"] = ESP.getFreeHeap();
+    doc["rssi"] = wifi_->currentRssi();
+    doc["ip"] = wifi_->currentIp();
+    doc["firebaseConnected"] = firebaseConnected_;
+    doc["sensorInverted"] = store_->config().sensorInverted;
+    doc["relayActive"] = relay_controller_is_energized(relay_);
+    doc["cooldownRemainingMs"] = relay_controller_cooldown_remaining_ms(relay_, nowMs);
+
+    String out;
+    serializeJson(doc, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleToggle() {
+    String body = server_.arg("plain");
+    if (!verifyHmac("POST", "/api/v1/toggle", body)) {
+        return;
+    }
+
+    uint32_t nowMs = millis();
+    if (!relay_controller_trigger(relay_, nowMs)) {
+        JsonDocument doc;
+        doc["error"] = "cooldown";
+        doc["cooldownRemainingMs"] = relay_controller_cooldown_remaining_ms(relay_, nowMs);
+        String out;
+        serializeJson(doc, out);
+        sendJson(429, out);
+        return;
+    }
+
+    JsonDocument doc;
+    doc["status"] = "triggered";
+    doc["pulseMs"] = relay_->pulse_ms;
+    String out;
+    serializeJson(doc, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleWifiList() {
+    if (!verifyHmac("GET", "/api/v1/wifi/networks", String())) {
+        return;
+    }
+
+    const DeviceConfig &cfg = store_->config();
+    JsonDocument doc;
+    JsonArray arr = doc["networks"].to<JsonArray>();
+    for (size_t i = 0; i < cfg.wifiCount; ++i) {
+        JsonObject item = arr.add<JsonObject>();
+        item["ssid"] = cfg.wifiNetworks[i].ssid;
+        item["enabled"] = cfg.wifiNetworks[i].enabled;
+    }
+
+    String out;
+    serializeJson(doc, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleWifiScan() {
+    if (!verifyHmac("GET", "/api/v1/wifi/scan", String())) {
+        return;
+    }
+
+    int n = WiFi.scanNetworks(/*async=*/false, /*show_hidden=*/false);
+    JsonDocument doc;
+    JsonArray arr = doc["networks"].to<JsonArray>();
+    for (int i = 0; i < n; ++i) {
+        JsonObject item = arr.add<JsonObject>();
+        item["ssid"] = WiFi.SSID(i);
+        item["rssi"] = WiFi.RSSI(i);
+        item["channel"] = WiFi.channel(i);
+        item["encryption"] = encryptionToStr(WiFi.encryptionType(i));
+    }
+    WiFi.scanDelete();
+
+    String out;
+    serializeJson(doc, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleWifiUpsert() {
+    String body = server_.arg("plain");
+    if (!verifyHmac("POST", "/api/v1/wifi/networks", body)) {
+        return;
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body)) {
+        sendError(400, "invalid_json", "Request body must be valid JSON");
+        return;
+    }
+
+    String ssid = doc["ssid"] | "";
+    String password = doc["password"] | "";
+    bool enabled = doc["enabled"] | true;
+
+    if (ssid.isEmpty() || ssid.length() > 32) {
+        sendError(400, "invalid_ssid", "SSID must be 1..32 characters");
+        return;
+    }
+
+    if (!store_->upsertWifiNetwork(ssid, password, enabled)) {
+        sendError(400, "save_failed", "Failed to save WiFi network (max 5 networks)");
+        return;
+    }
+
+    if (wifi_->isApMode() && enabled) {
+        wifi_->requestReconnect();
+    }
+
+    JsonDocument resp;
+    resp["status"] = "saved";
+    resp["ssid"] = ssid;
+    String out;
+    serializeJson(resp, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleWifiDelete() {
+    String body = server_.arg("plain");
+    if (!verifyHmac("DELETE", "/api/v1/wifi/networks", body)) {
+        return;
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body)) {
+        sendError(400, "invalid_json", "Request body must be valid JSON");
+        return;
+    }
+
+    String ssid = doc["ssid"] | "";
+    if (ssid.isEmpty()) {
+        sendError(400, "invalid_ssid", "SSID is required");
+        return;
+    }
+
+    if (!store_->removeWifiNetwork(ssid)) {
+        sendError(404, "not_found", "WiFi network not found");
+        return;
+    }
+
+    JsonDocument resp;
+    resp["status"] = "deleted";
+    resp["ssid"] = ssid;
+    String out;
+    serializeJson(resp, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleDeviceUpdate() {
+    String body = server_.arg("plain");
+    if (!verifyHmac("POST", "/api/v1/device", body)) {
+        return;
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body)) {
+        sendError(400, "invalid_json", "Request body must be valid JSON");
+        return;
+    }
+
+    DeviceConfig &cfg = store_->config();
+    if (!doc["name"].isNull()) {
+        String name = doc["name"].as<String>();
+        if (name.isEmpty() || name.length() > 64) {
+            sendError(400, "invalid_name", "Device name must be 1..64 characters");
+            return;
+        }
+        cfg.name = name;
+    }
+    if (!doc["sensorInverted"].isNull()) {
+        cfg.sensorInverted = doc["sensorInverted"].as<bool>();
+        door_sensor_set_inverted(sensor_, cfg.sensorInverted);
+    }
+    if (!doc["firebaseApiKey"].isNull()) {
+        cfg.firebase.apiKey = doc["firebaseApiKey"].as<String>();
+    }
+    if (!doc["firebaseDbUrl"].isNull()) {
+        cfg.firebase.databaseUrl = doc["firebaseDbUrl"].as<String>();
+    }
+    if (!doc["firebaseEmail"].isNull()) {
+        cfg.firebase.email = doc["firebaseEmail"].as<String>();
+    }
+    if (!doc["firebasePassword"].isNull()) {
+        cfg.firebase.password = doc["firebasePassword"].as<String>();
+    }
+
+    if (!store_->save()) {
+        sendError(500, "save_failed", "Failed to persist configuration");
+        return;
+    }
+
+    JsonDocument resp;
+    resp["status"] = "updated";
+    resp["name"] = cfg.name;
+    resp["sensorInverted"] = cfg.sensorInverted;
+    String out;
+    serializeJson(resp, out);
+    sendJson(200, out);
+}
+
+void LocalApi::handleOtaUpdate() {
+    String body = server_.arg("plain");
+    if (!verifyHmac("POST", "/api/v1/ota/update", body)) {
+        return;
+    }
+
+    otaRequested_ = true;
+    JsonDocument resp;
+    resp["status"] = "scheduled";
+    String out;
+    serializeJson(resp, out);
+    sendJson(202, out);
+}
+
+void LocalApi::handleNotFound() {
+    if (wifi_->isApMode() && !server_.uri().startsWith(F("/api/"))) {
+        // Captive portal redirect to AP root setup page.
+        server_.sendHeader(F("Location"), String(F("http://")) + wifi_->currentIp() + F("/"), true);
+        server_.send(302, F("text/plain"), F(""));
+        return;
+    }
+    sendError(404, "not_found", "Endpoint not found");
+}

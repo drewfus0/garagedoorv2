@@ -1,0 +1,42 @@
+# Secrets & Credentials (NEVER commit)
+firmware/include/secrets.h
+android/app/google-services.json
+android/local.properties
+android/signing.properties
+*-adminsdk-*.json
+*.jks
+*.keystore
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+
+# PlatformIO / Firmware
+firmware/.pio/
+firmware/.vscode/
+firmware/build/
+
+# Node / Firebase / Web
+node_modules/
+firebase/.firebase/
+firebase/firebase-debug.log
+firebase/firebase-debug.*.log
+firebase/database-debug.log
+firebase/ui-debug.log
+firebase/emulators-debug.log
+web/dist/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+android/*.iml
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

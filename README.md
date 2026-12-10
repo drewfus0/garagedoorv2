@@ -1,0 +1,50 @@
+# Garage Door Controller v2
+
+Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Firebase Auth + RTDB security rules, HMAC-SHA256 local LAN control, mDNS discovery, verified OTA updates, a Vite + TypeScript PWA, and a Jetpack Compose Android app with Android Auto support.
+
+## Architecture Overview
+
+- **Firmware (`firmware/`)**: PlatformIO project targeting WeMos D1 Mini Pro (`d1_mini_pro`) with a `native` unit-test environment.
+  - Non-blocking 500 ms relay pulse + cooldown state machine (`GPIO5` / `D1`).
+  - Debounced door reed sensor with configurable polarity (`GPIO4` / `D2`).
+  - LittleFS JSON configuration store (`/config.json`).
+  - Multi-SSID WiFi STA + unique-password Captive AP fallback + periodic STA recovery.
+  - Local JSON REST API (`/api/v1/*`) secured with single-use challenge-response HMAC-SHA256 and mDNS advertisement (`_garagedoor._tcp`).
+- **Firebase (`firebase/`)**:
+  - Strict UID-based Realtime Database security rules (`database.rules.json`) with default deny and separated `command` / `commandAck` channels.
+  - Automated rules test suite using `@firebase/rules-unit-testing`.
+- **Web App (`web/`)**: Vanilla TypeScript + Vite PWA hosted on Firebase Hosting (Phase 3).
+- **Android App (`android/`)**: Kotlin + Jetpack Compose + Android Auto with LAN-first control and Firebase fallback (Phase 4).
+
+## Documentation
+
+- [Hardware Specification & Bench Testing](docs/HARDWARE.md)
+- [API & Realtime Database Specification](docs/API_SPEC.md)
+- [Rebuild Blueprint](REBUILD_BLUEPRINT.md)
+
+## Quickstart
+
+### 1. Run Firebase Security Rules Tests
+```bash
+cd firebase/tests
+npm install
+npx -y firebase-tools@latest emulators:exec --only database --project demo-garagedoor-v2 "npm test"
+```
+
+### 2. Firmware Setup & Tests
+Copy the secrets template (never commit `secrets.h`):
+```bash
+cp firmware/include/secrets.h.example firmware/include/secrets.h
+```
+
+Run native unit tests (relay controller, door sensor debounce, HMAC auth):
+```bash
+cd firmware
+pio test -e native
+```
+
+Build for WeMos D1 Mini Pro:
+```bash
+cd firmware
+pio run -e d1_mini_pro
+```

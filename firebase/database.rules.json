@@ -1,0 +1,67 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "accessControl": {
+      ".read": false,
+      ".write": false
+    },
+
+    "devices": {
+      ".read": "auth != null && root.child('accessControl/users').child(auth.uid).val() === true",
+
+      "$deviceId": {
+        ".read": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
+
+        "meta": {
+          ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
+          "name": { ".validate": "newData.isString() && newData.val().length <= 64" },
+          "firmwareVersion": { ".validate": "newData.isString() && newData.val().length <= 32" },
+          "ip": { ".validate": "newData.isString() && newData.val().length <= 45" },
+          "mac": { ".validate": "newData.isString() && newData.val().length <= 32" },
+          "bootAtSec": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        },
+
+        "state": {
+          ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
+          ".validate": "newData.hasChildren(['door', 'updatedAtSec'])",
+          "door": { ".validate": "newData.val() === 'open' || newData.val() === 'closed' || newData.val() === 'unknown'" },
+          "updatedAtSec": { ".validate": "newData.isNumber()" },
+          "rssi": { ".validate": "newData.isNumber()" },
+          "uptimeSec": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        },
+
+        "command": {
+          ".write": "auth != null && root.child('accessControl/users').child(auth.uid).val() === true && newData.exists()",
+          ".validate": "newData.hasChildren(['id', 'action', 'requestedAtMs', 'requestedBy'])",
+          "id": { ".validate": "newData.isString() && newData.val().length >= 8 && newData.val().length <= 64" },
+          "action": { ".validate": "newData.val() === 'toggle' || newData.val() === 'ota_update' || newData.val() === 'reboot'" },
+          "requestedAtMs": { ".validate": "newData.val() === now" },
+          "requestedBy": { ".validate": "newData.val() === auth.uid" },
+          "$other": { ".validate": false }
+        },
+
+        "commandAck": {
+          ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId && newData.exists()",
+          ".validate": "newData.hasChildren(['id', 'status', 'handledAtSec'])",
+          "id": { ".validate": "newData.isString() && newData.val().length >= 8 && newData.val().length <= 64" },
+          "status": { ".validate": "newData.val() === 'executed' || newData.val() === 'ignored_duplicate' || newData.val() === 'ignored_stale' || newData.val() === 'cooldown' || newData.val() === 'ota_scheduled' || newData.val() === 'rebooting' || newData.val() === 'error'" },
+          "handledAtSec": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        },
+
+        "localSecret": {
+          ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId && newData.exists()",
+          ".validate": "newData.isString() && newData.val().length === 64"
+        },
+
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

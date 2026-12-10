@@ -1,0 +1,56 @@
+#ifndef GARAGEDOOR_LOCAL_API_H
+#define GARAGEDOOR_LOCAL_API_H
+
+#include <Arduino.h>
+#include <ESP8266WebServer.h>
+
+#include "config_store.h"
+#include "door_sensor.h"
+#include "hmac_auth.h"
+#include "relay_controller.h"
+#include "wifi_service.h"
+
+class LocalApi {
+public:
+    LocalApi();
+
+    void begin(
+        ConfigStore *store,
+        WifiService *wifi,
+        RelayController *relay,
+        DoorSensor *sensor);
+
+    void loop();
+
+    void setFirebaseConnected(bool connected) { firebaseConnected_ = connected; }
+    bool consumeOtaRequested();
+
+private:
+    bool verifyHmac(const char *method, const char *path, const String &body);
+    void sendJson(int statusCode, const String &json);
+    void sendError(int statusCode, const char *code, const char *message);
+
+    void handleRoot();
+    void handleInfo();
+    void handleChallenge();
+    void handleStatus();
+    void handleToggle();
+    void handleWifiList();
+    void handleWifiScan();
+    void handleWifiUpsert();
+    void handleWifiDelete();
+    void handleDeviceUpdate();
+    void handleOtaUpdate();
+    void handleNotFound();
+
+    ESP8266WebServer server_;
+    HmacAuth hmac_;
+    ConfigStore *store_ = nullptr;
+    WifiService *wifi_ = nullptr;
+    RelayController *relay_ = nullptr;
+    DoorSensor *sensor_ = nullptr;
+    bool firebaseConnected_ = false;
+    bool otaRequested_ = false;
+};
+
+#endif // GARAGEDOOR_LOCAL_API_H

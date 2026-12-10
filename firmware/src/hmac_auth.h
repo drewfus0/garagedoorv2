@@ -1,0 +1,88 @@
+#ifndef GARAGEDOOR_HMAC_AUTH_H
+#define GARAGEDOOR_HMAC_AUTH_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HMAC_SHA256_BYTES    32U
+#define HMAC_SHA256_HEX_LEN  64U
+#define HMAC_NONCE_BYTES     16U
+#define HMAC_NONCE_HEX_LEN   32U
+#define HMAC_SECRET_BYTES    32U
+#define HMAC_SECRET_HEX_LEN  64U
+#define HMAC_NONCE_SLOTS     4U
+#define HMAC_DEFAULT_TTL_MS  15000U
+
+typedef struct {
+    bool active;
+    uint32_t issued_at_ms;
+    char nonce[HMAC_NONCE_HEX_LEN + 1U];
+} HmacNonceSlot;
+
+typedef struct {
+    uint32_t nonce_ttl_ms;
+    uint8_t next_slot;
+    HmacNonceSlot slots[HMAC_NONCE_SLOTS];
+} HmacAuth;
+
+void hmac_auth_init(HmacAuth *auth, uint32_t nonce_ttl_ms);
+
+// Encodes `len` bytes into lowercase hex (`2 * len + 1` bytes required in `out_hex`).
+void hmac_bytes_to_hex(const uint8_t *bytes, size_t len, char *out_hex);
+
+// Constant-time byte comparison. Returns true iff both buffers match.
+bool hmac_constant_time_equal(const void *a, const void *b, size_t len);
+
+// Computes raw 32-byte HMAC-SHA256.
+void hmac_sha256_raw(
+    const uint8_t *key,
+    size_t key_len,
+    const uint8_t *msg,
+    size_t msg_len,
+    uint8_t out_mac[HMAC_SHA256_BYTES]);
+
+// Computes lowercase hex HMAC-SHA256 over the canonical request format:
+//   METHOD + "\n" + PATH + "\n" + NONCE + "\n" + BODY
+// `out_hex` must be at least HMAC_SHA256_HEX_LEN + 1 bytes.
+void hmac_compute_request_signature(
+    const char *secret,
+    const char *method,
+    const char *path,
+    const char *nonce,
+    const char *body,
+    size_t body_len,
+    char out_hex[HMAC_SHA256_HEX_LEN + 1U]);
+
+// Issues a single-use nonce from 16 caller-provided random bytes, storing it in the ring buffer.
+// Writes the 32-char lowercase hex nonce + NUL terminator to `out_nonce`.
+void hmac_auth_issue_nonce(
+    HmacAuth *auth,
+    const uint8_t random_bytes[HMAC_NONCE_BYTES],
+    uint32_t now_ms,
+    char out_nonce[HMAC_NONCE_HEX_LEN + 1U]);
+
+// Verifies an incoming request's X-Nonce and X-Signature headers.
+// - Checks nonce presence and TTL in the ring buffer.
+// - Immediately consumes (invalidates) the matching nonce slot even if signature fails.
+// - Verifies HMAC-SHA256 in constant time (case-insensitive hex accepted).
+bool hmac_auth_verify_request(
+    HmacAuth *auth,
+    const char *secret,
+    const char *method,
+    const char *path,
+    const char *nonce,
+    const char *body,
+    size_t body_len,
+    const char *provided_sig_hex,
+    uint32_t now_ms);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // GARAGEDOOR_HMAC_AUTH_H
