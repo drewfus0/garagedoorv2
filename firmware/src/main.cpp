@@ -1,10 +1,14 @@
 #include <Arduino.h>
+#include <WiFiClientSecure.h>
 
+#include "cloud_client.h"
 #include "config_store.h"
 #include "door_sensor.h"
 #include "local_api.h"
+#include "ota_updater.h"
 #include "pins.h"
 #include "relay_controller.h"
+#include "root_certs.h"
 #include "version.h"
 #include "wifi_service.h"
 
@@ -12,8 +16,11 @@ namespace {
 ConfigStore gConfigStore;
 WifiService gWifi;
 LocalApi gLocalApi;
+CloudClient gCloud;
+OtaUpdater gOta;
 RelayController gRelay;
 DoorSensor gDoorSensor;
+BearSSL::X509List *gTrustAnchors = nullptr;
 
 void updateStatusLed(uint32_t nowMs) {
     if (relay_controller_is_energized(&gRelay)) {
@@ -36,9 +43,25 @@ void updateStatusLed(uint32_t nowMs) {
         return;
     }
 
-    // Connected STA: brief heartbeat flash every 5 seconds.
-    bool on = (nowMs % 5000U) < 60U;
+    // Connected STA: brief heartbeat flash every 5 seconds (double-blip if Firebase connected).
+    uint32_t phase = nowMs % 5000U;
+    bool on = (phase < 60U) || (gCloud.isConnected() && phase >= 160U && phase < 220U);
     digitalWrite(PIN_STATUS_LED, on ? STATUS_LED_ON : STATUS_LED_OFF);
+}
+
+void runVerifiedOta() {
+    // Ensure relay is idle and de-energized before starting OTA.
+    digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
+
+    // Pause Firebase TLS sessions so BearSSL OTA has maximum free heap.
+    gCloud.stop();
+    delay(50);
+
+    OtaResult res = gOta.checkAndUpdate();
+    Serial.printf("[ota] Result: %s\n", OtaUpdater::resultStr(res));
+
+    // If OTA did not reboot (already up-to-date or aborted safely), resume cloud sync.
+    gCloud.resume();
 }
 } // namespace
 
@@ -64,6 +87,9 @@ void setup() {
 
     door_sensor_init(&gDoorSensor, DOOR_SENSOR_DEFAULT_DEBOUNCE_MS, cfg.sensorInverted);
 
+    // Parse pinned Root CAs once from PROGMEM for shared use by CloudClient and OtaUpdater.
+    gTrustAnchors = new BearSSL::X509List(ROOT_CA_BUNDLE_PEM);
+
     Serial.printf("[boot] deviceId=%s name='%s' sensorInverted=%s\n",
                   cfg.deviceId.c_str(),
                   cfg.name.c_str(),
@@ -72,9 +98,12 @@ void setup() {
                   cfg.deviceId.c_str(),
                   cfg.apPassword.c_str());
     Serial.printf("[boot] localSecret=%s\n", cfg.localSecret.c_str());
+    Serial.printf("[boot] freeHeap=%u\n", ESP.getFreeHeap());
 
     gWifi.begin(&gConfigStore);
     gLocalApi.begin(&gConfigStore, &gWifi, &gRelay, &gDoorSensor);
+    gCloud.begin(&gConfigStore, &gWifi, &gRelay, &gDoorSensor, gTrustAnchors);
+    gOta.begin(gTrustAnchors);
 }
 
 void loop() {
@@ -89,19 +118,34 @@ void loop() {
     if (door_sensor_update(&gDoorSensor, rawHigh, nowMs)) {
         Serial.printf("[sensor] Door state changed -> %s\n",
                       door_sensor_state_str(door_sensor_state(&gDoorSensor)));
+        gCloud.onDoorStateChanged();
     }
 
     // 3. WiFi STA / AP fallback + mDNS.
     gWifi.loop();
 
     // 4. Local HMAC-authenticated JSON REST API.
+    gLocalApi.setFirebaseConnected(gCloud.isConnected());
     gLocalApi.loop();
 
-    // 5. Phase 2 OTA hook placeholder.
-    if (gLocalApi.consumeOtaRequested()) {
-        Serial.println(F("[ota] OTA update requested (verified OTA runner will be wired in Phase 2)"));
+    // 5. Firebase Cloud sync (NTP + Email/Password auth + RTDB command stream).
+    gCloud.loop();
+
+    // 6. Verified OTA trigger (only when relay is NOT actively pulsing).
+    if (!relay_controller_is_energized(&gRelay) &&
+        (gLocalApi.consumeOtaRequested() || gCloud.consumeOtaRequested())) {
+        runVerifiedOta();
     }
 
-    // 6. Status LED feedback.
+    // 7. Cloud-requested clean reboot (only when relay is idle).
+    if (!relay_controller_is_energized(&gRelay) && gCloud.consumeRebootRequested()) {
+        digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
+        Serial.println(F("[boot] Restarting per cloud reboot command..."));
+        Serial.flush();
+        delay(100);
+        ESP.restart();
+    }
+
+    // 8. Status LED feedback.
     updateStatusLed(nowMs);
 }

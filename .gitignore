@@ -20,12 +20,13 @@ firmware/build/
 # Node / Firebase / Web
 node_modules/
 firebase/.firebase/
-firebase/firebase-debug.log
-firebase/firebase-debug.*.log
-firebase/database-debug.log
-firebase/ui-debug.log
-firebase/emulators-debug.log
+**/firebase-debug.log
+**/firebase-debug.*.log
+**/database-debug.log
+**/ui-debug.log
+**/emulators-debug.log
 web/dist/
+web/public/ota/
 
 # Android / Gradle
 android/.gradle/

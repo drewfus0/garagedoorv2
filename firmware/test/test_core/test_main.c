@@ -1,6 +1,7 @@
 #include <string.h>
 #include <unity.h>
 
+#include "command_guard.h"
 #include "door_sensor.h"
 #include "hmac_auth.h"
 #include "relay_controller.h"
@@ -217,6 +218,93 @@ static void test_hmac_ring_buffer_eviction(void) {
     }
 }
 
+// ---------- CommandGuard & OTA SemVer Tests ----------
+
+static void test_command_guard_accepts_fresh_and_rejects_replay_and_stale(void) {
+    const uint64_t now_ms = 1760000000000ULL;
+    CommandAction action = CMD_ACTION_NONE;
+
+    // Fresh valid toggle command -> accepted
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_ACCEPT,
+        command_guard_evaluate(
+            "cmd-previous-0001",
+            "cmd-fresh-000002",
+            "toggle",
+            now_ms - 1500ULL,
+            now_ms,
+            COMMAND_MAX_AGE_MS,
+            &action));
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_TOGGLE, action);
+
+    // Exact duplicate ID -> ignored
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_IGNORE_DUPLICATE,
+        command_guard_evaluate(
+            "cmd-fresh-000002",
+            "cmd-fresh-000002",
+            "toggle",
+            now_ms - 1000ULL,
+            now_ms,
+            COMMAND_MAX_AGE_MS,
+            &action));
+
+    // Stale command (> 30 s old, e.g., after power outage) -> ignored
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_IGNORE_STALE,
+        command_guard_evaluate(
+            "",
+            "cmd-stale-000003",
+            "toggle",
+            now_ms - 30001ULL,
+            now_ms,
+            COMMAND_MAX_AGE_MS,
+            &action));
+
+    // Unsynced clock (1970) -> deferred, never executed
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_DEFER_NO_CLOCK,
+        command_guard_evaluate(
+            "",
+            "cmd-noclock-0004",
+            "toggle",
+            now_ms,
+            1000ULL,
+            COMMAND_MAX_AGE_MS,
+            &action));
+
+    // Invalid action or too-short ID -> rejected
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_REJECT_INVALID,
+        command_guard_evaluate("", "short", "toggle", now_ms, now_ms, COMMAND_MAX_AGE_MS, &action));
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_REJECT_INVALID,
+        command_guard_evaluate("", "cmd-badact-00005", "rm_rf", now_ms, now_ms, COMMAND_MAX_AGE_MS, &action));
+}
+
+static void test_ota_semver_and_manifest_validation(void) {
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0", "2.0.0-alpha.1") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-alpha.1", "2.0.0") < 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.1", "2.0.0") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.1.0", "2.0.9") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("3.0.0", "2.9.9") > 0);
+    TEST_ASSERT_EQUAL_INT(0, ota_compare_semver("2.0.0", "2.0.0"));
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-alpha.2", "2.0.0-alpha.1") > 0);
+
+    TEST_ASSERT_TRUE(ota_is_safe_filename("firmware.bin"));
+    TEST_ASSERT_TRUE(ota_is_safe_filename("garage-v2.0.1.bin"));
+    TEST_ASSERT_FALSE(ota_is_safe_filename("../evil.bin"));
+    TEST_ASSERT_FALSE(ota_is_safe_filename("https://evil.com/fw.bin"));
+    TEST_ASSERT_FALSE(ota_is_safe_filename("/etc/passwd"));
+    TEST_ASSERT_FALSE(ota_is_safe_filename(""));
+
+    TEST_ASSERT_TRUE(ota_is_valid_sha256_hex(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+    TEST_ASSERT_FALSE(ota_is_valid_sha256_hex("too-short"));
+    TEST_ASSERT_FALSE(ota_is_valid_sha256_hex(
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_relay_starts_deenergized_and_pulses_500ms);
@@ -227,5 +315,7 @@ int main(void) {
     RUN_TEST(test_hmac_sha256_rfc4231_vectors);
     RUN_TEST(test_hmac_challenge_response_single_use_and_expiry);
     RUN_TEST(test_hmac_ring_buffer_eviction);
+    RUN_TEST(test_command_guard_accepts_fresh_and_rejects_replay_and_stale);
+    RUN_TEST(test_ota_semver_and_manifest_validation);
     return UNITY_END();
 }

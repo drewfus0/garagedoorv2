@@ -6,7 +6,8 @@
 #include "version.h"
 
 namespace {
-constexpr uint32_t STA_CONNECT_TIMEOUT_MS = 15000U;
+constexpr uint32_t STA_CONNECT_TIMEOUT_MS = 20000U;
+constexpr uint8_t STA_MAX_PASSES = 2U;
 constexpr uint32_t STA_DISCONNECT_GRACE_MS = 30000U;
 constexpr uint32_t AP_RESCUE_SCAN_INTERVAL_MS = 5UL * 60UL * 1000UL; // 5 minutes
 constexpr uint32_t RECONNECT_DELAY_MS = 1000U;
@@ -28,6 +29,7 @@ void WifiService::begin(ConfigStore *store) {
     }
 
     attemptIndex_ = 0;
+    staPass_ = 0;
     startNextStaAttempt(millis());
 }
 
@@ -145,6 +147,14 @@ void WifiService::startNextStaAttempt(uint32_t nowMs) {
         return;
     }
 
+    if (staPass_ + 1U < STA_MAX_PASSES && hasEnabledNetwork()) {
+        staPass_++;
+        attemptIndex_ = 0;
+        Serial.printf("[wifi] Retrying saved networks (pass %u/%u)...\n", staPass_ + 1U, STA_MAX_PASSES);
+        startNextStaAttempt(nowMs);
+        return;
+    }
+
     Serial.println(F("[wifi] Exhausted saved WiFi networks; switching to AP fallback"));
     enterApFallback(nowMs);
 }
@@ -176,6 +186,7 @@ bool WifiService::tryApRescueScan(uint32_t nowMs) {
         Serial.println(F("[wifi] Saved network detected; exiting AP mode and reconnecting STA"));
         exitApFallback();
         attemptIndex_ = 0;
+        staPass_ = 0;
         startNextStaAttempt(nowMs);
         return true;
     }
@@ -192,6 +203,7 @@ void WifiService::loop() {
         reconnectRequested_ = false;
         if (hasEnabledNetwork()) {
             attemptIndex_ = 0;
+            staPass_ = 0;
             startNextStaAttempt(nowMs);
             return;
         }
@@ -225,6 +237,7 @@ void WifiService::loop() {
                     stopMdns();
                     staLostSinceMs_ = 0;
                     attemptIndex_ = 0;
+                    staPass_ = 0;
                     startNextStaAttempt(nowMs);
                 }
             } else {

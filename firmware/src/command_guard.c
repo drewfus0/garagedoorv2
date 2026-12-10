@@ -1,0 +1,172 @@
+#include "command_guard.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+CommandAction command_guard_parse_action(const char *action_str) {
+    if (action_str == NULL) {
+        return CMD_ACTION_NONE;
+    }
+    if (strcmp(action_str, "toggle") == 0) {
+        return CMD_ACTION_TOGGLE;
+    }
+    if (strcmp(action_str, "ota_update") == 0) {
+        return CMD_ACTION_OTA_UPDATE;
+    }
+    if (strcmp(action_str, "reboot") == 0) {
+        return CMD_ACTION_REBOOT;
+    }
+    return CMD_ACTION_NONE;
+}
+
+CommandDecision command_guard_evaluate(
+    const char *last_handled_id,
+    const char *cmd_id,
+    const char *action_str,
+    uint64_t requested_at_ms,
+    uint64_t now_epoch_ms,
+    uint64_t max_age_ms,
+    CommandAction *out_action) {
+    if (out_action != NULL) {
+        *out_action = CMD_ACTION_NONE;
+    }
+
+    if (cmd_id == NULL) {
+        return CMD_DECISION_REJECT_INVALID;
+    }
+
+    size_t id_len = strlen(cmd_id);
+    if (id_len < 8U || id_len > 64U) {
+        return CMD_DECISION_REJECT_INVALID;
+    }
+
+    CommandAction action = command_guard_parse_action(action_str);
+    if (action == CMD_ACTION_NONE) {
+        return CMD_DECISION_REJECT_INVALID;
+    }
+
+    if (last_handled_id != NULL && strcmp(last_handled_id, cmd_id) == 0) {
+        return CMD_DECISION_IGNORE_DUPLICATE;
+    }
+
+    if (now_epoch_ms < COMMAND_MIN_VALID_EPOCH_MS) {
+        return CMD_DECISION_DEFER_NO_CLOCK;
+    }
+
+    if (requested_at_ms < COMMAND_MIN_VALID_EPOCH_MS) {
+        return CMD_DECISION_IGNORE_STALE;
+    }
+
+    uint64_t effective_max_age = (max_age_ms > 0ULL) ? max_age_ms : COMMAND_MAX_AGE_MS;
+
+    if (now_epoch_ms > requested_at_ms) {
+        if ((now_epoch_ms - requested_at_ms) > effective_max_age) {
+            return CMD_DECISION_IGNORE_STALE;
+        }
+    } else {
+        if ((requested_at_ms - now_epoch_ms) > COMMAND_MAX_FUTURE_SKEW_MS) {
+            return CMD_DECISION_IGNORE_STALE;
+        }
+    }
+
+    if (out_action != NULL) {
+        *out_action = action;
+    }
+    return CMD_DECISION_ACCEPT;
+}
+
+typedef struct {
+    unsigned long major;
+    unsigned long minor;
+    unsigned long patch;
+    const char *prerelease; // NULL if release build
+} SemVer;
+
+static bool parse_semver(const char *s, SemVer *out) {
+    if (s == NULL || *s == '\0') {
+        return false;
+    }
+    if (*s == 'v' || *s == 'V') {
+        ++s;
+    }
+
+    char *end = NULL;
+    if (!isdigit((unsigned char)*s)) return false;
+    out->major = strtoul(s, &end, 10);
+    if (*end != '.') return false;
+
+    s = end + 1;
+    if (!isdigit((unsigned char)*s)) return false;
+    out->minor = strtoul(s, &end, 10);
+    if (*end != '.') return false;
+
+    s = end + 1;
+    if (!isdigit((unsigned char)*s)) return false;
+    out->patch = strtoul(s, &end, 10);
+
+    if (*end == '-') {
+        out->prerelease = end + 1;
+    } else if (*end == '\0' || *end == '+') {
+        out->prerelease = NULL;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+int ota_compare_semver(const char *a, const char *b) {
+    SemVer va, vb;
+    bool ok_a = parse_semver(a, &va);
+    bool ok_b = parse_semver(b, &vb);
+    if (!ok_a && !ok_b) return 0;
+    if (!ok_a) return -1;
+    if (!ok_b) return 1;
+
+    if (va.major != vb.major) return (va.major < vb.major) ? -1 : 1;
+    if (va.minor != vb.minor) return (va.minor < vb.minor) ? -1 : 1;
+    if (va.patch != vb.patch) return (va.patch < vb.patch) ? -1 : 1;
+
+    // Release (no prerelease tag) > prerelease tag
+    if (va.prerelease == NULL && vb.prerelease == NULL) return 0;
+    if (va.prerelease == NULL) return 1;
+    if (vb.prerelease == NULL) return -1;
+
+    int cmp = strcmp(va.prerelease, vb.prerelease);
+    if (cmp < 0) return -1;
+    if (cmp > 0) return 1;
+    return 0;
+}
+
+bool ota_is_safe_filename(const char *name) {
+    if (name == NULL) {
+        return false;
+    }
+    size_t len = strlen(name);
+    if (len == 0U || len > 64U) {
+        return false;
+    }
+    if (strstr(name, "..") != NULL) {
+        return false;
+    }
+    for (size_t i = 0U; i < len; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        bool allowed = isalnum(c) || c == '.' || c == '-' || c == '_';
+        if (!allowed) {
+            return false;
+        }
+    }
+    return name[0] != '.';
+}
+
+bool ota_is_valid_sha256_hex(const char *hex) {
+    if (hex == NULL || strlen(hex) != 64U) {
+        return false;
+    }
+    for (size_t i = 0U; i < 64U; ++i) {
+        if (!isxdigit((unsigned char)hex[i])) {
+            return false;
+        }
+    }
+    return true;
+}

@@ -43,6 +43,7 @@ private:
     WifiModeState mode_ = WifiModeState::CONNECTING_STA;
 
     size_t attemptIndex_ = 0;
+    uint8_t staPass_ = 0;
     uint32_t attemptStartedMs_ = 0;
     uint32_t lastRescueScanMs_ = 0;
     uint32_t staLostSinceMs_ = 0;

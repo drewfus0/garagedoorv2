@@ -1,0 +1,85 @@
+#ifndef GARAGEDOOR_CLOUD_CLIENT_H
+#define GARAGEDOOR_CLOUD_CLIENT_H
+
+#include <Arduino.h>
+#include <WiFiClientSecure.h>
+
+#include "config_store.h"
+#include "door_sensor.h"
+#include "relay_controller.h"
+#include "wifi_service.h"
+
+class CloudClient {
+public:
+    CloudClient();
+    ~CloudClient();
+
+    void begin(
+        ConfigStore *store,
+        WifiService *wifi,
+        RelayController *relay,
+        DoorSensor *sensor,
+        BearSSL::X509List *trustAnchors);
+
+    void loop();
+
+    // Closes TLS sockets cleanly (called before OTA to maximize free heap).
+    void stop();
+    // Resumes cloud sync after an aborted or no-op OTA check.
+    void resume() { stopped_ = false; }
+
+    // Notifies cloud immediately when debounced door state changes.
+    void onDoorStateChanged();
+
+    bool isConnected() const { return ready_ && !stopped_; }
+    bool isTimeSynced() const;
+    uint64_t currentEpochMs() const;
+    uint32_t currentEpochSec() const;
+
+    bool consumeOtaRequested();
+    bool consumeRebootRequested();
+
+private:
+    bool hasCredentials() const;
+    void startFirebase();
+    void startCommandStream();
+    void pauseCommandStream();
+    void flushPendingWrites();
+    void publishInitialNodes();
+    void publishMeta();
+    void publishLocalSecret();
+    void publishState();
+    void publishCommandAck(const String &cmdId, const char *status);
+    void handleCommandJson(const String &payload);
+
+    struct Impl;
+    Impl *impl_ = nullptr;
+
+    ConfigStore *store_ = nullptr;
+    WifiService *wifi_ = nullptr;
+    RelayController *relay_ = nullptr;
+    DoorSensor *sensor_ = nullptr;
+    BearSSL::X509List *trustAnchors_ = nullptr;
+
+    bool ntpStarted_ = false;
+    bool started_ = false;
+    bool ready_ = false;
+    bool initialPublished_ = false;
+    bool streamStarted_ = false;
+    bool stopped_ = false;
+    bool stateDirty_ = false;
+    bool ackPending_ = false;
+    String pendingAckId_;
+    String pendingAckStatus_;
+    uint32_t restFinishedAtMs_ = 0;
+    uint32_t lastHeartbeatMs_ = 0;
+    uint32_t bootEpochSec_ = 0;
+
+    bool otaRequested_ = false;
+    bool rebootRequested_ = false;
+    uint32_t rebootRequestedAtMs_ = 0;
+
+    friend void cloudClientCallback(void *ctx, void *result);
+};
+
+#endif // GARAGEDOOR_CLOUD_CLIENT_H

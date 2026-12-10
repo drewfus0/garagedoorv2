@@ -1,0 +1,58 @@
+#ifndef GARAGEDOOR_COMMAND_GUARD_H
+#define GARAGEDOOR_COMMAND_GUARD_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define COMMAND_MAX_AGE_MS            30000ULL
+#define COMMAND_MAX_FUTURE_SKEW_MS    60000ULL
+#define COMMAND_MIN_VALID_EPOCH_MS    1700000000000ULL // Nov 2023; rejects unsynced 1970 clock
+
+typedef enum {
+    CMD_ACTION_NONE = 0,
+    CMD_ACTION_TOGGLE = 1,
+    CMD_ACTION_OTA_UPDATE = 2,
+    CMD_ACTION_REBOOT = 3
+} CommandAction;
+
+typedef enum {
+    CMD_DECISION_ACCEPT = 0,
+    CMD_DECISION_IGNORE_DUPLICATE = 1,
+    CMD_DECISION_IGNORE_STALE = 2,
+    CMD_DECISION_DEFER_NO_CLOCK = 3,
+    CMD_DECISION_REJECT_INVALID = 4
+} CommandDecision;
+
+CommandAction command_guard_parse_action(const char *action_str);
+
+// Evaluates whether an incoming cloud command should be executed.
+// Prevents replay across reboots/reconnects and rejects stale commands (> max_age_ms).
+CommandDecision command_guard_evaluate(
+    const char *last_handled_id,
+    const char *cmd_id,
+    const char *action_str,
+    uint64_t requested_at_ms,
+    uint64_t now_epoch_ms,
+    uint64_t max_age_ms,
+    CommandAction *out_action);
+
+// Compares two semantic version strings (e.g. "2.0.0-alpha.1", "2.0.0", "2.1.0").
+// Returns < 0 if a < b, 0 if equal, > 0 if a > b.
+int ota_compare_semver(const char *a, const char *b);
+
+// Validates a relative OTA artifact filename from version.json (no slashes, "..", or schemes).
+bool ota_is_safe_filename(const char *name);
+
+// Validates a 64-character hexadecimal SHA-256 string.
+bool ota_is_valid_sha256_hex(const char *hex);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // GARAGEDOOR_COMMAND_GUARD_H
