@@ -48,3 +48,24 @@ Build for WeMos D1 Mini Pro:
 cd firmware
 pio run -e d1_mini_pro
 ```
+
+### 3. Provision Device Cloud Credentials & Verified OTA
+Push Firebase device credentials to an ESP8266 over its HMAC-authenticated LAN API:
+```bash
+./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
+```
+
+Build `firmware.bin`, generate SHA-256 `version.json`, and deploy to Firebase Hosting:
+```bash
+./scripts/release-firmware.sh --project rainbowgarage-v2
+```
+
+### 4. Web App (PWA)
+Copy `web/.env.example` to `web/.env` (gitignored) and run:
+```bash
+cd web
+npm install
+npm run dev      # local Vite dev server
+npm run build    # TypeScript check + production bundle
+npm run deploy   # build + deploy to Firebase Hosting
+```

@@ -157,9 +157,13 @@ void CloudClient::onDoorStateChanged() {
 }
 
 bool CloudClient::consumeOtaRequested() {
-    bool req = otaRequested_;
-    otaRequested_ = false;
-    return req;
+    if (otaRequested_ &&
+        !ackPending_ &&
+        (impl_ == nullptr || impl_->restClient.taskCount() == 0)) {
+        otaRequested_ = false;
+        return true;
+    }
+    return false;
 }
 
 bool CloudClient::consumeRebootRequested() {

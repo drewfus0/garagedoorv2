@@ -95,3 +95,22 @@ All responses use `Content-Type: application/json`.
 - **Service Type:** `_garagedoor._tcp` (port `80`)
 - **Hostname:** `garage-<deviceId>.local`
 - **TXT Records:** `id=<deviceId>`, `ver=<firmwareVersion>`, `api=1`
+
+---
+
+## Verified OTA Manifest (`/ota/version.json`)
+
+Served over HTTPS from the hardcoded Firebase Hosting origin (`https://rainbowgarage-v2.web.app/ota/`):
+
+```json
+{
+  "version": "2.0.0-alpha.3",
+  "size": 568128,
+  "sha256": "<64-char-lowercase-hex-sha256>",
+  "path": "firmware.bin",
+  "builtAtUtc": "2026-12-10T23:09:13Z"
+}
+```
+
+- Verified via pinned Root CA (`BearSSL::X509List` in `PROGMEM`, never `setInsecure()`).
+- Binary fetched with HTTP/1.0 (unchunked stream) and full 16 KB BearSSL RX buffer; exact byte count and streaming SHA-256 digest must match before `Update.end(true)` and reboot.

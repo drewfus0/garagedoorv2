@@ -20,6 +20,7 @@ firmware/build/
 # Node / Firebase / Web
 node_modules/
 firebase/.firebase/
+firebase/public/
 **/firebase-debug.log
 **/firebase-debug.*.log
 **/database-debug.log

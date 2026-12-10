@@ -1,7 +1,7 @@
 #ifndef GARAGEDOOR_VERSION_H
 #define GARAGEDOOR_VERSION_H
 
-#define FIRMWARE_VERSION "2.0.0-alpha.2"
+#define FIRMWARE_VERSION "2.0.0-alpha.3"
 #define LOCAL_API_VERSION 1
 
 #endif // GARAGEDOOR_VERSION_H

@@ -42,15 +42,29 @@ SHA256="$(sha256sum "$BIN_SRC" | awk '{print $1}')"
 SIZE="$(stat -c '%s' "$BIN_SRC")"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-for OUT_DIR in "${ROOT_DIR}/web/public/ota" "${ROOT_DIR}/web/dist/ota"; do
+# Ensure web PWA dist exists before staging into firebase/public.
+if [[ ! -f "${ROOT_DIR}/web/dist/index.html" && -f "${ROOT_DIR}/web/package.json" ]]; then
+  echo "==> Building Web PWA before staging OTA..."
+  (cd "${ROOT_DIR}/web" && npm run build)
+fi
+
+HOSTING_PUBLIC="${FIREBASE_DIR}/public"
+rm -rf "$HOSTING_PUBLIC"
+mkdir -p "$HOSTING_PUBLIC"
+if [[ -d "${ROOT_DIR}/web/dist" ]]; then
+  cp -a "${ROOT_DIR}/web/dist/." "$HOSTING_PUBLIC/"
+fi
+
+BIN_NAME="firmware-${VERSION}.bin"
+for OUT_DIR in "${ROOT_DIR}/web/public/ota" "${ROOT_DIR}/web/dist/ota" "${HOSTING_PUBLIC}/ota"; do
   mkdir -p "$OUT_DIR"
-  cp "$BIN_SRC" "${OUT_DIR}/firmware.bin"
+  cp "$BIN_SRC" "${OUT_DIR}/${BIN_NAME}"
   cat > "${OUT_DIR}/version.json" <<EOF
 {
   "version": "${VERSION}",
   "size": ${SIZE},
   "sha256": "${SHA256}",
-  "path": "firmware.bin",
+  "path": "${BIN_NAME}",
   "builtAtUtc": "${BUILT_AT}"
 }
 EOF

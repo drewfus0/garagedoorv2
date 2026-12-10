@@ -3,7 +3,7 @@
     "rules": "database.rules.json"
   },
   "hosting": {
-    "public": "../web/dist",
+    "public": "public",
     "ignore": [
       "firebase.json",
       "**/.*",
@@ -11,11 +11,20 @@
     ],
     "headers": [
       {
-        "source": "/ota/**",
+        "source": "/ota/version.json",
         "headers": [
           {
             "key": "Cache-Control",
             "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/ota/*.bin",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=31536000, immutable"
           }
         ]
       }

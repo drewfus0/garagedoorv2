@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#2563eb" />
+    <title>RainbowGarage v2</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="header-inner">
+        <div class="brand">
+          <img src="/icon.svg" alt="" width="32" height="32" class="brand-icon" />
+          <h1>RainbowGarage v2</h1>
+        </div>
+        <div id="user-bar" class="user-bar" hidden>
+          <span id="user-email" class="user-email"></span>
+          <button id="btn-sign-out" type="button" class="btn btn-secondary btn-sm">Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+      <!-- Loading state -->
+      <section id="view-loading" class="card centered">
+        <p class="muted">Checking authentication…</p>
+      </section>
+
+      <!-- Sign-in view -->
+      <section id="view-auth" class="card auth-card" aria-labelledby="auth-heading" hidden>
+        <h2 id="auth-heading">Sign in</h2>
+        <p class="muted">Sign in with an allowlisted household account to monitor and control your garage doors.</p>
+
+        <button id="btn-google-signin" type="button" class="btn btn-google btn-full">
+          Continue with Google
+        </button>
+
+        <div class="divider" role="separator"><span>or sign in with email</span></div>
+
+        <form id="login-form" aria-labelledby="auth-heading" novalidate>
+          <div class="field">
+            <label for="email">Email <span aria-hidden="true">*</span></label>
+            <input
+              id="email"
+              name="email"
+              type="email"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="password">Password <span aria-hidden="true">*</span></label>
+            <div class="password-wrap">
+              <input
+                id="password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                enterkeyhint="done"
+                minlength="6"
+                required
+              />
+              <button
+                id="btn-toggle-password"
+                type="button"
+                class="btn btn-ghost"
+                aria-pressed="false"
+                aria-controls="password"
+              >
+                Show
+              </button>
+            </div>
+          </div>
+
+          <p id="auth-error" class="error-text" role="alert" hidden></p>
+
+          <button id="btn-email-signin" type="submit" class="btn btn-primary btn-full">
+            Sign in with Email
+          </button>
+        </form>
+      </section>
+
+      <!-- Not allowlisted onboarding view -->
+      <section id="view-not-allowlisted" class="card" aria-labelledby="allowlist-heading" hidden>
+        <h2 id="allowlist-heading">Account not allowlisted yet</h2>
+        <p class="muted">
+          You are signed in, but this account is not yet listed in Firebase Realtime Database under
+          <code>/accessControl/users</code>.
+        </p>
+
+        <div class="uid-box">
+          <span class="uid-label">Your Firebase User UID</span>
+          <code id="pending-uid" class="uid-value"></code>
+          <div class="row">
+            <button id="btn-copy-uid" type="button" class="btn btn-secondary btn-sm">Copy UID</button>
+            <button id="btn-retry-access" type="button" class="btn btn-primary btn-sm">Retry access</button>
+          </div>
+        </div>
+
+        <p class="hint">
+          Add <code>/accessControl/users/&lt;UID&gt;: true</code> in the Firebase Console, or run:
+        </p>
+        <pre id="allowlist-cli" class="cli-snippet"></pre>
+      </section>
+
+      <!-- Main device dashboard -->
+      <section id="view-dashboard" aria-labelledby="devices-heading" hidden>
+        <div class="section-header">
+          <h2 id="devices-heading">Garage Doors</h2>
+        </div>
+        <div id="devices-grid" class="devices-grid"></div>
+        <div id="devices-empty" class="card centered" hidden>
+          <p class="muted">No devices registered under <code>/devices</code> yet.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Native modal confirmation dialog for OTA & Reboot actions -->
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+      <h1 id="confirm-title" class="dialog-title">Confirm action</h1>
+      <p id="confirm-message" class="muted"></p>
+      <form method="dialog" class="dialog-actions">
+        <button value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+        <button id="confirm-submit-btn" value="confirm" class="btn btn-primary">Confirm</button>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

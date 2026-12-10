@@ -5,6 +5,7 @@
 #include <ESP8266WiFi.h>
 #include <Updater.h>
 #include <bearssl/bearssl_hash.h>
+#include <memory>
 #include <time.h>
 
 #include "command_guard.h"
@@ -21,7 +22,11 @@
 namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L;
 constexpr uint32_t OTA_STREAM_TIMEOUT_MS = 15000U;
-constexpr size_t OTA_CHUNK_SIZE = 512U;
+// 3072-byte HTTP Range slices keep every TLS record + HTTP header comfortably
+// inside BearSSL's 4096-byte RX buffer (zero OOM, zero BR_ERR_BAD_LENGTH).
+constexpr uint32_t OTA_RANGE_SLICE_BYTES = 3072U;
+constexpr size_t OTA_READ_BUF_BYTES = 512U;
+constexpr uint8_t OTA_CHUNK_MAX_RETRIES = 3U;
 
 String normalizeBaseUrl(const char *raw) {
     String url(raw ? raw : "");
@@ -30,10 +35,6 @@ String normalizeBaseUrl(const char *raw) {
         url.remove(url.length() - 1);
     }
     return url;
-}
-
-void toLowerInPlace(String &s) {
-    s.toLowerCase();
 }
 } // namespace
 
@@ -71,9 +72,10 @@ OtaResult OtaUpdater::checkAndUpdate() {
         return OtaResult::NO_TIME_SYNC;
     }
 
-    Serial.printf("[ota] Checking manifest at %s/version.json (freeHeap=%u)\n",
+    Serial.printf("[ota] Checking manifest at %s/version.json (freeHeap=%u maxBlock=%u)\n",
                   baseUrl.c_str(),
-                  ESP.getFreeHeap());
+                  ESP.getFreeHeap(),
+                  ESP.getMaxFreeBlockSize());
 
     BearSSL::WiFiClientSecure client;
     client.setTrustAnchors(trustAnchors_);
@@ -81,6 +83,7 @@ OtaResult OtaUpdater::checkAndUpdate() {
     client.setBufferSizes(4096, 1024);
 
     HTTPClient http;
+    http.setReuse(true);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http.setTimeout(15000);
 
@@ -92,7 +95,9 @@ OtaResult OtaUpdater::checkAndUpdate() {
 
     int code = http.GET();
     if (code != HTTP_CODE_OK) {
-        Serial.printf("[ota] Manifest HTTP error: %d\n", code);
+        char sslErr[96];
+        int errCode = client.getLastSSLError(sslErr, sizeof(sslErr));
+        Serial.printf("[ota] Manifest HTTP error: %d (sslErr=%d: %s)\n", code, errCode, sslErr);
         http.end();
         return OtaResult::MANIFEST_ERROR;
     }
@@ -111,7 +116,7 @@ OtaResult OtaUpdater::checkAndUpdate() {
     uint32_t expectedSize = doc["size"] | 0U;
     String expectedSha256 = doc["sha256"] | "";
     String artifactPath = doc["path"] | "firmware.bin";
-    toLowerInPlace(expectedSha256);
+    expectedSha256.toLowerCase();
 
     if (remoteVersion.isEmpty() ||
         !ota_is_safe_filename(artifactPath.c_str()) ||
@@ -140,87 +145,145 @@ OtaResult OtaUpdater::checkAndUpdate() {
                   expectedSize,
                   binUrl.c_str());
 
-    if (!http.begin(client, binUrl)) {
-        Serial.println(F("[ota] Failed to begin binary HTTPS request"));
-        return OtaResult::DOWNLOAD_ERROR;
-    }
-
-    int binCode = http.GET();
-    if (binCode != HTTP_CODE_OK) {
-        Serial.printf("[ota] Binary HTTP error: %d\n", binCode);
-        http.end();
-        return OtaResult::DOWNLOAD_ERROR;
-    }
-
-    int contentLength = http.getSize();
-    if (contentLength <= 0 || static_cast<uint32_t>(contentLength) != expectedSize) {
-        Serial.printf("[ota] Content-Length mismatch: got %d expected %u\n",
-                      contentLength,
-                      expectedSize);
-        http.end();
-        return OtaResult::DOWNLOAD_ERROR;
-    }
-
     if (!Update.begin(expectedSize, U_FLASH)) {
         Serial.printf("[ota] Update.begin failed: error=%u\n", Update.getError());
-        http.end();
         return OtaResult::FLASH_ERROR;
     }
 
     br_sha256_context shaCtx;
     br_sha256_init(&shaCtx);
 
-    WiFiClient *stream = http.getStreamPtr();
-    uint8_t buf[OTA_CHUNK_SIZE];
-    uint32_t totalRead = 0;
-    uint32_t lastDataMs = millis();
+    std::unique_ptr<uint8_t[]> sliceBuf(new (std::nothrow) uint8_t[OTA_RANGE_SLICE_BYTES]);
+    if (!sliceBuf) {
+        Serial.println(F("[ota] Failed to allocate 3 KB slice buffer"));
+        Update.end(false);
+        return OtaResult::FLASH_ERROR;
+    }
+
+    uint32_t offset = 0;
+    uint32_t lastPctLogged = 0;
     bool ledToggle = false;
 
-    while (totalRead < expectedSize) {
-        size_t avail = stream->available();
-        if (avail > 0) {
-            size_t toRead = expectedSize - totalRead;
-            if (toRead > sizeof(buf)) {
-                toRead = sizeof(buf);
+    while (offset < expectedSize) {
+        uint32_t sliceLen = expectedSize - offset;
+        if (sliceLen > OTA_RANGE_SLICE_BYTES) {
+            sliceLen = OTA_RANGE_SLICE_BYTES;
+        }
+        uint32_t rangeEnd = offset + sliceLen - 1U;
+
+        bool sliceOk = false;
+        for (uint8_t attempt = 0; attempt < OTA_CHUNK_MAX_RETRIES && !sliceOk; ++attempt) {
+            if (attempt > 0) {
+                client.stop();
+                delay(200);
             }
-            if (toRead > avail) {
-                toRead = avail;
-            }
-            int n = stream->readBytes(buf, toRead);
-            if (n <= 0) {
+
+            if (!http.begin(client, binUrl)) {
                 continue;
             }
-            lastDataMs = millis();
 
-            br_sha256_update(&shaCtx, buf, static_cast<size_t>(n));
-            size_t written = Update.write(buf, static_cast<size_t>(n));
-            if (written != static_cast<size_t>(n)) {
+            char rangeHdr[48];
+            snprintf(rangeHdr, sizeof(rangeHdr), "bytes=%u-%u", offset, rangeEnd);
+            http.addHeader(F("Range"), rangeHdr);
+            http.addHeader(F("Accept-Encoding"), F("identity"));
+
+            int binCode = http.GET();
+            int contentLength = http.getSize();
+            if (binCode != HTTP_CODE_PARTIAL_CONTENT ||
+                contentLength != static_cast<int>(sliceLen)) {
+                char sslErr[96];
+                int errCode = client.getLastSSLError(sslErr, sizeof(sslErr));
+                Serial.printf("[ota] Slice %u-%u failed (http=%d len=%d expected=%u ssl=%d: %s) attempt %u/%u\n",
+                              offset,
+                              rangeEnd,
+                              binCode,
+                              contentLength,
+                              sliceLen,
+                              errCode,
+                              sslErr,
+                              attempt + 1U,
+                              OTA_CHUNK_MAX_RETRIES);
+                http.end();
+                continue;
+            }
+
+            WiFiClient *stream = http.getStreamPtr();
+            uint32_t sliceRead = 0;
+            uint32_t lastDataMs = millis();
+            bool streamFailed = false;
+
+            // Buffer the 3 KB slice before committing to flash/SHA-256 so a partial
+            // network retry never corrupts flash or SHA-256 state.
+            while (sliceRead < sliceLen) {
+                size_t avail = stream->available();
+                if (avail > 0) {
+                    size_t toRead = sliceLen - sliceRead;
+                    if (toRead > OTA_READ_BUF_BYTES) {
+                        toRead = OTA_READ_BUF_BYTES;
+                    }
+                    if (toRead > avail) {
+                        toRead = avail;
+                    }
+                    int n = stream->readBytes(sliceBuf.get() + sliceRead, toRead);
+                    if (n > 0) {
+                        sliceRead += static_cast<uint32_t>(n);
+                        lastDataMs = millis();
+                    }
+                } else {
+                    if (!http.connected() || (uint32_t)(millis() - lastDataMs) >= OTA_STREAM_TIMEOUT_MS) {
+                        streamFailed = true;
+                        break;
+                    }
+                    delay(1);
+                }
+                yield();
+            }
+
+            http.end();
+
+            if (streamFailed || sliceRead != sliceLen) {
+                Serial.printf("[ota] Slice %u-%u truncated (%u/%u), retrying...\n",
+                              offset,
+                              rangeEnd,
+                              sliceRead,
+                              sliceLen);
+                continue;
+            }
+
+            br_sha256_update(&shaCtx, sliceBuf.get(), sliceLen);
+            size_t written = Update.write(sliceBuf.get(), sliceLen);
+            if (written != sliceLen) {
                 Serial.printf("[ota] Flash write error at %u/%u (err=%u)\n",
-                              totalRead,
+                              offset,
                               expectedSize,
                               Update.getError());
                 Update.end(false);
-                http.end();
                 return OtaResult::FLASH_ERROR;
             }
-            totalRead += static_cast<uint32_t>(n);
 
-            // Fast blink status LED during OTA download.
+            offset += sliceLen;
+            sliceOk = true;
+
             ledToggle = !ledToggle;
             digitalWrite(PIN_STATUS_LED, ledToggle ? STATUS_LED_ON : STATUS_LED_OFF);
-        } else {
-            if (!http.connected() || (uint32_t)(millis() - lastDataMs) >= OTA_STREAM_TIMEOUT_MS) {
-                Serial.printf("[ota] Stream aborted early at %u/%u bytes\n", totalRead, expectedSize);
-                Update.end(false);
-                http.end();
-                return OtaResult::DOWNLOAD_ERROR;
-            }
-            delay(1);
-        }
-        yield();
-    }
 
-    http.end();
+            uint32_t pct = (offset * 100U) / expectedSize;
+            if (pct >= lastPctLogged + 20U || offset == expectedSize) {
+                lastPctLogged = pct;
+                Serial.printf("[ota] Progress: %u%% (%u/%u bytes, freeHeap=%u)\n",
+                              pct,
+                              offset,
+                              expectedSize,
+                              ESP.getFreeHeap());
+            }
+        }
+
+        if (!sliceOk) {
+            Serial.printf("[ota] Aborted after retries at %u/%u bytes\n", offset, expectedSize);
+            Update.end(false);
+            return OtaResult::DOWNLOAD_ERROR;
+        }
+    }
 
     uint8_t computedDigest[32];
     br_sha256_out(&shaCtx, computedDigest);

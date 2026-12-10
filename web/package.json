@@ -1,0 +1,19 @@
+{
+  "name": "rainbowgarage-v2-web",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "deploy": "npm run build && rm -rf ../firebase/public && mkdir -p ../firebase/public && cp -a dist/. ../firebase/public/ && (cd ../firebase && npx -y firebase-tools@latest deploy --only hosting --project rainbowgarage-v2 --non-interactive)"
+  },
+  "dependencies": {
+    "firebase": "^11.4.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
