@@ -22,9 +22,9 @@
 namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L;
 constexpr uint32_t OTA_STREAM_TIMEOUT_MS = 15000U;
-// 3072-byte HTTP Range slices keep every TLS record + HTTP header comfortably
-// inside BearSSL's 4096-byte RX buffer (zero OOM, zero BR_ERR_BAD_LENGTH).
-constexpr uint32_t OTA_RANGE_SLICE_BYTES = 3072U;
+// 2048-byte HTTP Range slices keep every TLS record + HTTP header comfortably
+// inside BearSSL's 4096-byte RX buffer and align evenly with 4 KB flash sectors.
+constexpr uint32_t OTA_RANGE_SLICE_BYTES = 2048U;
 constexpr size_t OTA_READ_BUF_BYTES = 512U;
 constexpr uint8_t OTA_CHUNK_MAX_RETRIES = 3U;
 
@@ -76,6 +76,13 @@ OtaResult OtaUpdater::checkAndUpdate() {
                   baseUrl.c_str(),
                   ESP.getFreeHeap(),
                   ESP.getMaxFreeBlockSize());
+
+    // Allocate slice buffer BEFORE BearSSL + Update.begin() to avoid heap fragmentation.
+    std::unique_ptr<uint8_t[]> sliceBuf(new (std::nothrow) uint8_t[OTA_RANGE_SLICE_BYTES]);
+    if (!sliceBuf) {
+        Serial.println(F("[ota] Failed to allocate 2 KB slice buffer"));
+        return OtaResult::FLASH_ERROR;
+    }
 
     BearSSL::WiFiClientSecure client;
     client.setTrustAnchors(trustAnchors_);
@@ -152,13 +159,6 @@ OtaResult OtaUpdater::checkAndUpdate() {
 
     br_sha256_context shaCtx;
     br_sha256_init(&shaCtx);
-
-    std::unique_ptr<uint8_t[]> sliceBuf(new (std::nothrow) uint8_t[OTA_RANGE_SLICE_BYTES]);
-    if (!sliceBuf) {
-        Serial.println(F("[ota] Failed to allocate 3 KB slice buffer"));
-        Update.end(false);
-        return OtaResult::FLASH_ERROR;
-    }
 
     uint32_t offset = 0;
     uint32_t lastPctLogged = 0;
