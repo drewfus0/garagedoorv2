@@ -1,0 +1,233 @@
+package com.garagedoor.v2.local
+
+import com.google.gson.Gson
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+sealed class LocalCallResult<out T> {
+    data class Success<T>(val value: T) : LocalCallResult<T>()
+    data class Cooldown(val remainingMs: Long) : LocalCallResult<Nothing>()
+    data class Unauthorized(val message: String) : LocalCallResult<Nothing>()
+    data class Error(val message: String) : LocalCallResult<Nothing>()
+}
+
+interface LocalGarageApi {
+    suspend fun getInfo(endpoint: LanEndpoint): LocalCallResult<DeviceInfoDto>
+    suspend fun getStatus(endpoint: LanEndpoint, secret: String): LocalCallResult<LocalStatusDto>
+    suspend fun toggle(endpoint: LanEndpoint, secret: String): LocalCallResult<ToggleResponseDto>
+    suspend fun getWifiNetworks(endpoint: LanEndpoint, secret: String): LocalCallResult<List<SavedWifiNetworkDto>>
+    suspend fun scanWifi(endpoint: LanEndpoint, secret: String): LocalCallResult<List<ScannedWifiNetworkDto>>
+    suspend fun saveWifiNetwork(
+        endpoint: LanEndpoint,
+        secret: String,
+        ssid: String,
+        password: String,
+        enabled: Boolean
+    ): LocalCallResult<Unit>
+    suspend fun deleteWifiNetwork(endpoint: LanEndpoint, secret: String, ssid: String): LocalCallResult<Unit>
+    suspend fun updateDevice(
+        endpoint: LanEndpoint,
+        secret: String,
+        name: String? = null,
+        sensorInverted: Boolean? = null
+    ): LocalCallResult<Unit>
+    suspend fun triggerOta(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit>
+}
+
+class LocalApiClient(
+    private val httpClient: OkHttpClient = defaultOkHttpClient(),
+    private val gson: Gson = Gson(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : LocalGarageApi {
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(6000, TimeUnit.MILLISECONDS)
+            .writeTimeout(4000, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private fun buildUrl(endpoint: LanEndpoint, pathSegments: List<String>): HttpUrl {
+        val builder = HttpUrl.Builder()
+            .scheme("http")
+            .host(endpoint.host)
+            .port(endpoint.port)
+        for (segment in pathSegments) {
+            builder.addPathSegment(segment)
+        }
+        return builder.build()
+    }
+
+    private fun fetchChallenge(endpoint: LanEndpoint): ChallengeDto {
+        val url = buildUrl(endpoint, listOf("api", "v1", "challenge"))
+        val req = Request.Builder().url(url).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("Challenge failed with HTTP ${resp.code}")
+            }
+            val parsed = gson.fromJson(raw, ChallengeDto::class.java)
+            if (parsed == null || parsed.nonce.isBlank()) {
+                throw IOException("Invalid challenge payload")
+            }
+            return parsed
+        }
+    }
+
+    private suspend fun <T> executeSigned(
+        endpoint: LanEndpoint,
+        secret: String,
+        method: String,
+        pathSegments: List<String>,
+        bodyObj: Any? = null,
+        parser: (String) -> T
+    ): LocalCallResult<T> = withContext(ioDispatcher) {
+        if (secret.isBlank()) {
+            return@withContext LocalCallResult.Unauthorized("Local secret is not configured")
+        }
+        try {
+            val challenge = fetchChallenge(endpoint)
+            val url = buildUrl(endpoint, pathSegments)
+            val canonicalPath = url.encodedPath
+            val bodyJson = if (bodyObj != null) gson.toJson(bodyObj) else ""
+            val signature = HmacSigner.signRequest(
+                secret = secret,
+                method = method,
+                path = canonicalPath,
+                nonce = challenge.nonce,
+                body = bodyJson
+            )
+
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("X-Nonce", challenge.nonce)
+                .header("X-Signature", signature)
+
+            when (method.uppercase()) {
+                "GET" -> reqBuilder.get()
+                "POST" -> reqBuilder.post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                "DELETE" -> reqBuilder.delete(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                else -> throw IllegalArgumentException("Unsupported method $method")
+            }
+
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                when (resp.code) {
+                    in 200..299 -> LocalCallResult.Success(parser(raw))
+                    401 -> LocalCallResult.Unauthorized("HMAC authentication rejected")
+                    429 -> {
+                        val dto = runCatching { gson.fromJson(raw, ToggleResponseDto::class.java) }.getOrNull()
+                        LocalCallResult.Cooldown(dto?.cooldownRemainingMs ?: 3000L)
+                    }
+                    else -> {
+                        val err = runCatching { gson.fromJson(raw, SimpleStatusDto::class.java) }.getOrNull()
+                        LocalCallResult.Error(err?.message ?: err?.error ?: "HTTP ${resp.code}")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            LocalCallResult.Error(e.message ?: "Local network error")
+        }
+    }
+
+    override suspend fun getInfo(endpoint: LanEndpoint): LocalCallResult<DeviceInfoDto> =
+        withContext(ioDispatcher) {
+            try {
+                val url = buildUrl(endpoint, listOf("api", "v1", "info"))
+                val req = Request.Builder().url(url).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext LocalCallResult.Error("HTTP ${resp.code}")
+                    }
+                    val dto = gson.fromJson(raw, DeviceInfoDto::class.java)
+                        ?: return@withContext LocalCallResult.Error("Empty info response")
+                    LocalCallResult.Success(dto)
+                }
+            } catch (e: Exception) {
+                LocalCallResult.Error(e.message ?: "Network error")
+            }
+        }
+
+    override suspend fun getStatus(endpoint: LanEndpoint, secret: String): LocalCallResult<LocalStatusDto> =
+        executeSigned(endpoint, secret, "GET", listOf("api", "v1", "status")) { raw ->
+            gson.fromJson(raw, LocalStatusDto::class.java)
+        }
+
+    override suspend fun toggle(endpoint: LanEndpoint, secret: String): LocalCallResult<ToggleResponseDto> =
+        executeSigned(endpoint, secret, "POST", listOf("api", "v1", "toggle"), emptyMap<String, String>()) { raw ->
+            gson.fromJson(raw, ToggleResponseDto::class.java)
+        }
+
+    override suspend fun getWifiNetworks(
+        endpoint: LanEndpoint,
+        secret: String
+    ): LocalCallResult<List<SavedWifiNetworkDto>> =
+        executeSigned(endpoint, secret, "GET", listOf("api", "v1", "wifi", "networks")) { raw ->
+            gson.fromJson(raw, WifiNetworksResponseDto::class.java)?.networks ?: emptyList()
+        }
+
+    override suspend fun scanWifi(
+        endpoint: LanEndpoint,
+        secret: String
+    ): LocalCallResult<List<ScannedWifiNetworkDto>> =
+        executeSigned(endpoint, secret, "GET", listOf("api", "v1", "wifi", "scan")) { raw ->
+            gson.fromJson(raw, WifiScanResponseDto::class.java)?.networks ?: emptyList()
+        }
+
+    override suspend fun saveWifiNetwork(
+        endpoint: LanEndpoint,
+        secret: String,
+        ssid: String,
+        password: String,
+        enabled: Boolean
+    ): LocalCallResult<Unit> =
+        executeSigned(
+            endpoint,
+            secret,
+            "POST",
+            listOf("api", "v1", "wifi", "networks"),
+            WifiUpsertRequestDto(ssid = ssid, password = password, enabled = enabled)
+        ) { }
+
+    override suspend fun deleteWifiNetwork(
+        endpoint: LanEndpoint,
+        secret: String,
+        ssid: String
+    ): LocalCallResult<Unit> =
+        executeSigned(
+            endpoint,
+            secret,
+            "DELETE",
+            listOf("api", "v1", "wifi", "networks"),
+            WifiDeleteRequestDto(ssid = ssid)
+        ) { }
+
+    override suspend fun updateDevice(
+        endpoint: LanEndpoint,
+        secret: String,
+        name: String?,
+        sensorInverted: Boolean?
+    ): LocalCallResult<Unit> =
+        executeSigned(
+            endpoint,
+            secret,
+            "POST",
+            listOf("api", "v1", "device"),
+            DeviceUpdateRequestDto(name = name, sensorInverted = sensorInverted)
+        ) { }
+
+    override suspend fun triggerOta(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit> =
+        executeSigned(endpoint, secret, "POST", listOf("api", "v1", "ota", "update"), emptyMap<String, String>()) { }
+}

@@ -31,6 +31,7 @@ web/public/ota/
 
 # Android / Gradle
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/.idea/

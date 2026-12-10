@@ -339,6 +339,10 @@ garage-door-v2/
 6. **Release Hardening:** Keep `minifyEnabled true` and `lint` enabled; annotate all Gson/JSON DTOs with `@Keep` + `@SerializedName`; load signing config from gitignored `signing.properties`.
 
 ---
+## Phase 5: Validation and Review.
+  Check over what we have done.
+  - validate and calculate and estimate usage for data transfer and firebase usage compared to limits of the free spark plan.
+Estimate power usage of the device.
 
 ## 8. Pre-Installation Hardware Bench Checklist
 

@@ -1,0 +1,107 @@
+package com.garagedoor.v2.local
+
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class LocalApiClientTest {
+    private lateinit var server: MockWebServer
+    private lateinit var client: LocalApiClient
+    private lateinit var endpoint: LanEndpoint
+    private val secret = "a".repeat(64)
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        client = LocalApiClient()
+        endpoint = LanEndpoint(host = server.hostName, port = server.port)
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    @Test
+    fun getInfoParsesDto() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"deviceId":"8f55fa","name":"Main Garage","firmwareVersion":"2.0.0","apiVersion":1,"mode":"sta"}""")
+        )
+
+        val result = client.getInfo(endpoint)
+        assertTrue(result is LocalCallResult.Success)
+        val info = (result as LocalCallResult.Success).value
+        assertEquals("8f55fa", info.deviceId)
+        assertEquals("Main Garage", info.name)
+        assertEquals("2.0.0", info.firmwareVersion)
+    }
+
+    @Test
+    fun togglePerformsChallengeResponseWithValidHmacHeaders() = runTest {
+        val nonce = "0123456789abcdef0123456789abcdef"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"nonce":"$nonce","expiresInSec":15}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"status":"triggered","pulseMs":500}""")
+        )
+
+        val result = client.toggle(endpoint, secret)
+        assertTrue(result is LocalCallResult.Success)
+        assertEquals("triggered", (result as LocalCallResult.Success).value.status)
+
+        val challengeReq = server.takeRequest()
+        assertEquals("GET", challengeReq.method)
+        assertEquals("/api/v1/challenge", challengeReq.path)
+
+        val toggleReq = server.takeRequest()
+        assertEquals("POST", toggleReq.method)
+        assertEquals("/api/v1/toggle", toggleReq.path)
+        assertEquals(nonce, toggleReq.getHeader("X-Nonce"))
+        val sentBody = toggleReq.body.readUtf8()
+        val expectedSig = HmacSigner.signRequest(secret, "POST", "/api/v1/toggle", nonce, sentBody)
+        assertEquals(expectedSig, toggleReq.getHeader("X-Signature"))
+    }
+
+    @Test
+    fun toggleReturnsCooldownOn429() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"nonce":"${"1".repeat(32)}","expiresInSec":15}"""))
+        server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":"cooldown","cooldownRemainingMs":2400}"""))
+
+        val result = client.toggle(endpoint, secret)
+        assertTrue(result is LocalCallResult.Cooldown)
+        assertEquals(2400L, (result as LocalCallResult.Cooldown).remainingMs)
+    }
+
+    @Test
+    fun wifiListAndScanParseCorrectly() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"nonce":"${"2".repeat(32)}","expiresInSec":15}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"networks":[{"ssid":"Home","enabled":true}]}"""))
+
+        val listRes = client.getWifiNetworks(endpoint, secret)
+        assertTrue(listRes is LocalCallResult.Success)
+        assertEquals(1, (listRes as LocalCallResult.Success).value.size)
+        assertEquals("Home", listRes.value[0].ssid)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"nonce":"${"3".repeat(32)}","expiresInSec":15}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"networks":[{"ssid":"Home","rssi":-65,"channel":6,"encryption":"wpa2"}]}""")
+        )
+        val scanRes = client.scanWifi(endpoint, secret)
+        assertTrue(scanRes is LocalCallResult.Success)
+        assertEquals(-65, (scanRes as LocalCallResult.Success).value[0].rssi)
+    }
+}

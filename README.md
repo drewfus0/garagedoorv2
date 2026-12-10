@@ -69,3 +69,15 @@ npm run dev      # local Vite dev server
 npm run build    # TypeScript check + production bundle
 npm run deploy   # build + deploy to Firebase Hosting
 ```
+
+### 5. Android App (+ Android Auto)
+Download `android/app/google-services.json` (gitignored) via Firebase CLI:
+```bash
+npx -y firebase-tools@latest apps:sdkconfig ANDROID <APP_ID> --project rainbowgarage-v2 --out android/app/google-services.json
+```
+Run unit tests, lint, and build debug/release APKs (JDK 17 required):
+```bash
+cd android
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+For signed release builds, copy `android/signing.properties.example` to `android/signing.properties` (gitignored) or set `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` in CI, then run `./gradlew :app:assembleRelease`.

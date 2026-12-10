@@ -1,0 +1,143 @@
+package com.garagedoor.v2.car
+
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import androidx.car.app.CarAppService
+import androidx.car.app.CarContext
+import androidx.car.app.CarToast
+import androidx.car.app.Screen
+import androidx.car.app.Session
+import androidx.car.app.model.Action
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.Row
+import androidx.car.app.model.Template
+import androidx.car.app.validation.HostValidator
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.garagedoor.v2.BuildConfig
+import com.garagedoor.v2.GarageApp
+import com.garagedoor.v2.data.CloudSyncState
+import com.garagedoor.v2.data.ControlRoute
+import com.garagedoor.v2.data.DoorState
+import com.garagedoor.v2.data.GarageDevice
+import com.garagedoor.v2.data.ToggleOutcome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+
+/**
+ * Android Auto CarAppService with strict HostValidator allowlist in release builds.
+ */
+class GarageCarAppService : CarAppService() {
+
+    override fun createHostValidator(): HostValidator {
+        val isDebuggable = BuildConfig.DEBUG &&
+            (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        return if (isDebuggable) {
+            HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
+        } else {
+            HostValidator.Builder(applicationContext)
+                .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
+                .build()
+        }
+    }
+
+    override fun onCreateSession(): Session = GarageCarSession()
+}
+
+class GarageCarSession : Session() {
+    override fun onCreateScreen(intent: Intent): Screen = GarageCarScreen(carContext)
+}
+
+class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifecycleObserver {
+    private val app = carContext.applicationContext as GarageApp
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var cloudState: CloudSyncState = CloudSyncState.Loading
+    private var devices: List<GarageDevice> = emptyList()
+
+    init {
+        lifecycle.addObserver(this)
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        app.nsdDiscovery.start()
+        val cloudFlow = if (app.authRepository.currentUser != null) {
+            app.firebaseDataSource.observeDevices()
+        } else {
+            flowOf(CloudSyncState.Idle)
+        }
+        scope.launch {
+            app.garageRepository.observeMergedDevices(cloudFlow).collect { (state, list) ->
+                cloudState = state
+                devices = list
+                invalidate()
+            }
+        }
+    }
+
+    override fun onDestroy(owner: LifecycleOwner) {
+        scope.cancel()
+        app.nsdDiscovery.stop()
+    }
+
+    override fun onGetTemplate(): Template {
+        if (app.authRepository.currentUser == null && devices.isEmpty()) {
+            return MessageTemplate.Builder("Sign in on your phone to control your garage doors.")
+                .setTitle("RainbowGarage v2")
+                .setHeaderAction(Action.APP_ICON)
+                .build()
+        }
+
+        if (cloudState is CloudSyncState.PermissionDenied && devices.isEmpty()) {
+            return MessageTemplate.Builder("Account not yet allowlisted. Open the phone app to view your UID.")
+                .setTitle("RainbowGarage v2")
+                .setHeaderAction(Action.APP_ICON)
+                .build()
+        }
+
+        val listBuilder = ItemList.Builder()
+            .setNoItemsMessage("No garage doors discovered yet")
+
+        for (device in devices.take(6)) {
+            val stateLabel = when (device.doorState) {
+                DoorState.OPEN -> "OPEN"
+                DoorState.CLOSED -> "CLOSED"
+                DoorState.UNKNOWN -> "UNKNOWN"
+            }
+            val routeLabel = if (device.canUseLan) "LAN Direct" else "Cloud"
+            listBuilder.addItem(
+                Row.Builder()
+                    .setTitle(device.name)
+                    .addText("$stateLabel • $routeLabel")
+                    .setOnClickListener { triggerToggle(device) }
+                    .build()
+            )
+        }
+
+        return ListTemplate.Builder()
+            .setTitle("Garage Doors")
+            .setHeaderAction(Action.APP_ICON)
+            .setSingleList(listBuilder.build())
+            .build()
+    }
+
+    private fun triggerToggle(device: GarageDevice) {
+        scope.launch {
+            val msg = when (val outcome = app.garageRepository.toggleDoor(device)) {
+                is ToggleOutcome.Success -> {
+                    val via = if (outcome.route == ControlRoute.LAN_DIRECT) "LAN" else "Cloud"
+                    "${device.name}: Toggled ($via)"
+                }
+                is ToggleOutcome.Cooldown -> "${device.name}: Cooling down"
+                is ToggleOutcome.Error -> "${device.name}: ${outcome.message}"
+            }
+            CarToast.makeText(carContext, msg, CarToast.LENGTH_SHORT).show()
+        }
+    }
+}

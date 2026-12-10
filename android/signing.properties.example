@@ -1,0 +1,6 @@
+# Copy this file to android/signing.properties (gitignored) for release builds.
+# NEVER commit signing.properties or *.jks/*.keystore files to Git.
+storeFile=/path/to/your/release.jks
+storePassword=CHANGE_ME
+keyAlias=rainbowgarage
+keyPassword=CHANGE_ME
