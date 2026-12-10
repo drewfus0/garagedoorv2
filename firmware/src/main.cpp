@@ -21,6 +21,16 @@ OtaUpdater gOta;
 RelayController gRelay;
 DoorSensor gDoorSensor;
 BearSSL::X509List *gTrustAnchors = nullptr;
+bool gLastRelayState = false;
+
+void syncRelayOutput(uint32_t nowMs) {
+    bool energize = relay_controller_tick(&gRelay, nowMs);
+    digitalWrite(PIN_GARAGE_RELAY, energize ? RELAY_ACTIVE_LEVEL : RELAY_INACTIVE_LEVEL);
+    if (energize != gLastRelayState) {
+        gLastRelayState = energize;
+        Serial.printf("[relay] GPIO5 -> %s (t=%u ms)\n", energize ? "HIGH" : "LOW", nowMs);
+    }
+}
 
 void updateStatusLed(uint32_t nowMs) {
     if (relay_controller_is_energized(&gRelay)) {
@@ -110,8 +120,7 @@ void loop() {
     uint32_t nowMs = millis();
 
     // 1. Relay state machine (non-blocking 500 ms pulse + 3000 ms cooldown).
-    bool energize = relay_controller_tick(&gRelay, nowMs);
-    digitalWrite(PIN_GARAGE_RELAY, energize ? RELAY_ACTIVE_LEVEL : RELAY_INACTIVE_LEVEL);
+    syncRelayOutput(nowMs);
 
     // 2. Debounced door reed sensor.
     bool rawHigh = (digitalRead(PIN_DOOR_SENSOR) == HIGH);
@@ -130,6 +139,9 @@ void loop() {
 
     // 5. Firebase Cloud sync (NTP + Email/Password auth + RTDB command stream).
     gCloud.loop();
+
+    // Sync relay pin immediately if local API or cloud command just triggered a pulse.
+    syncRelayOutput(millis());
 
     // 6. Verified OTA trigger (only when relay is NOT actively pulsing).
     if (!relay_controller_is_energized(&gRelay) &&

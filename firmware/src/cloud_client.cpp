@@ -417,6 +417,12 @@ void CloudClient::loop() {
         return;
     }
 
+    // Real-time safety: never run BearSSL TLS handshakes while the 500 ms relay pulse is active.
+    // This guarantees an exact 500 ms pulse (never swallowed or stretched by TLS latency).
+    if (relay_ != nullptr && relay_controller_is_energized(relay_)) {
+        return;
+    }
+
     if (!ntpStarted_) {
         configTime(0, 0, "pool.ntp.org", "time.google.com");
         ntpStarted_ = true;
@@ -448,7 +454,8 @@ void CloudClient::loop() {
     impl_->app.loop();
     ready_ = impl_->app.ready();
 
-    if (!ready_) {
+    // Re-check immediately in case an SSE command just energized the relay inside app.loop().
+    if (!ready_ || (relay_ != nullptr && relay_controller_is_energized(relay_))) {
         return;
     }
 
