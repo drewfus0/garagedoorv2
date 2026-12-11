@@ -13,7 +13,7 @@ void tearDown(void) {}
 
 static void test_relay_starts_deenergized_and_pulses_500ms(void) {
     RelayController r;
-    relay_controller_init(&r, 500U, 3000U);
+    relay_controller_init(&r, RELAY_DEFAULT_PULSE_MS, RELAY_DEFAULT_COOLDOWN_MS);
 
     TEST_ASSERT_FALSE(relay_controller_is_energized(&r));
     TEST_ASSERT_FALSE(relay_controller_tick(&r, 100U));
@@ -22,43 +22,43 @@ static void test_relay_starts_deenergized_and_pulses_500ms(void) {
     TEST_ASSERT_TRUE(relay_controller_trigger(&r, 1000U));
     TEST_ASSERT_TRUE(relay_controller_is_energized(&r));
     TEST_ASSERT_TRUE(relay_controller_tick(&r, 1499U));
-    TEST_ASSERT_EQUAL_UINT32(3001U, relay_controller_cooldown_remaining_ms(&r, 1499U));
+    TEST_ASSERT_EQUAL_UINT32(1001U, relay_controller_cooldown_remaining_ms(&r, 1499U));
 
     // At exactly 500 ms elapsed, pulse ends and cooldown begins.
     TEST_ASSERT_FALSE(relay_controller_tick(&r, 1500U));
     TEST_ASSERT_FALSE(relay_controller_is_energized(&r));
-    TEST_ASSERT_EQUAL_UINT32(3000U, relay_controller_cooldown_remaining_ms(&r, 1500U));
+    TEST_ASSERT_EQUAL_UINT32(1000U, relay_controller_cooldown_remaining_ms(&r, 1500U));
 }
 
 static void test_relay_cooldown_blocks_rapid_double_tap(void) {
     RelayController r;
-    relay_controller_init(&r, 500U, 3000U);
+    relay_controller_init(&r, RELAY_DEFAULT_PULSE_MS, RELAY_DEFAULT_COOLDOWN_MS);
 
     TEST_ASSERT_TRUE(relay_controller_trigger(&r, 100U));
     // Double tap during pulse
     TEST_ASSERT_FALSE(relay_controller_trigger(&r, 200U));
     // Double tap during cooldown
     TEST_ASSERT_FALSE(relay_controller_tick(&r, 600U));
-    TEST_ASSERT_FALSE(relay_controller_trigger(&r, 2000U));
-    TEST_ASSERT_EQUAL_UINT32(1600U, relay_controller_cooldown_remaining_ms(&r, 2000U));
+    TEST_ASSERT_FALSE(relay_controller_trigger(&r, 1000U));
+    TEST_ASSERT_EQUAL_UINT32(600U, relay_controller_cooldown_remaining_ms(&r, 1000U));
 
-    // Still 1 ms left at 3599
-    TEST_ASSERT_FALSE(relay_controller_trigger(&r, 3599U));
-    // Ready at 3600 (100 + 500 + 3000)
-    TEST_ASSERT_TRUE(relay_controller_trigger(&r, 3600U));
+    // Still 1 ms left at 1599
+    TEST_ASSERT_FALSE(relay_controller_trigger(&r, 1599U));
+    // Ready at 1600 (100 + 500 + 1000)
+    TEST_ASSERT_TRUE(relay_controller_trigger(&r, 1600U));
     TEST_ASSERT_TRUE(relay_controller_is_energized(&r));
 }
 
 static void test_relay_handles_millis_wraparound(void) {
     RelayController r;
-    relay_controller_init(&r, 500U, 3000U);
+    relay_controller_init(&r, RELAY_DEFAULT_PULSE_MS, RELAY_DEFAULT_COOLDOWN_MS);
 
     uint32_t start = 0xFFFFFF00U;
     TEST_ASSERT_TRUE(relay_controller_trigger(&r, start));
     TEST_ASSERT_TRUE(relay_controller_tick(&r, start + 499U));
     TEST_ASSERT_FALSE(relay_controller_tick(&r, start + 500U));
-    TEST_ASSERT_FALSE(relay_controller_trigger(&r, start + 3499U));
-    TEST_ASSERT_TRUE(relay_controller_trigger(&r, start + 3500U));
+    TEST_ASSERT_FALSE(relay_controller_trigger(&r, start + 1499U));
+    TEST_ASSERT_TRUE(relay_controller_trigger(&r, start + 1500U));
 }
 
 // ---------- DoorSensor Tests ----------

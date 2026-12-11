@@ -7,7 +7,7 @@ import { sendDeviceCommand, subscribeDevices, type DeviceAction, type DeviceReco
 import { projectId } from "./firebase";
 import { openConfirmDialog, renderDevices } from "./ui";
 
-const COOLDOWN_MS = 3500;
+const COOLDOWN_MS = 1500;
 
 function requireEl<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);

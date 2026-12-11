@@ -23,7 +23,7 @@
 ## Physical Safety Guarantees
 
 1. **Safe Boot State:** `digitalWrite(PIN_RELAY, LOW)` is executed before `pinMode(PIN_RELAY, OUTPUT)` at the very start of `setup()`.
-2. **Non-Blocking Pulse & Cooldown:** The 500 ms relay pulse is driven by a non-blocking state machine in `loop()` with a 3000 ms minimum cooldown between triggers.
+2. **Non-Blocking Pulse & Cooldown:** The 500 ms relay pulse is driven by a non-blocking state machine in `loop()` with a 1000 ms minimum cooldown between triggers.
 3. **Anti-Replay:** Remote cloud commands include a unique `id` and server timestamp (`requestedAtMs`). Commands older than 30 s or matching `lastHandledCommandId` are ignored.
 
 ## Pre-Installation Bench Checklist
