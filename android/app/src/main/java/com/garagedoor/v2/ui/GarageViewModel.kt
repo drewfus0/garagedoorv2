@@ -137,7 +137,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         val cooldownUntil = _uiState.value.cooldownUntilByDevice[device.id] ?: 0L
         if (cooldownUntil > now) return
 
-        val nextCooldown = now + 1500L
+        val nextCooldown = now + 600L
         _uiState.update {
             it.copy(cooldownUntilByDevice = it.cooldownUntilByDevice + (device.id to nextCooldown))
         }
@@ -158,7 +158,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(statusMessage = "${device.name}: ${outcome.message}") }
                 }
             }
-            delay(1600L)
+            delay(650L)
             _uiState.update {
                 it.copy(cooldownUntilByDevice = it.cooldownUntilByDevice - device.id)
             }

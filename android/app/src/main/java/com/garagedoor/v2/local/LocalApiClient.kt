@@ -128,7 +128,7 @@ class LocalApiClient(
                     401 -> LocalCallResult.Unauthorized("HMAC authentication rejected")
                     429 -> {
                         val dto = runCatching { gson.fromJson(raw, ToggleResponseDto::class.java) }.getOrNull()
-                        LocalCallResult.Cooldown(dto?.cooldownRemainingMs ?: 1000L)
+                        LocalCallResult.Cooldown(dto?.cooldownRemainingMs ?: 300L)
                     }
                     else -> {
                         val err = runCatching { gson.fromJson(raw, SimpleStatusDto::class.java) }.getOrNull()

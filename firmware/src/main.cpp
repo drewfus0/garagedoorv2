@@ -119,7 +119,7 @@ void setup() {
 void loop() {
     uint32_t nowMs = millis();
 
-    // 1. Relay state machine (non-blocking 500 ms pulse + 1000 ms cooldown).
+    // 1. Relay state machine (non-blocking 300 ms pulse + 300 ms cooldown).
     syncRelayOutput(nowMs);
 
     // 2. Debounced door reed sensor.

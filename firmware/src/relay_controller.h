@@ -8,8 +8,8 @@
 extern "C" {
 #endif
 
-#define RELAY_DEFAULT_PULSE_MS    500U
-#define RELAY_DEFAULT_COOLDOWN_MS 1000U
+#define RELAY_DEFAULT_PULSE_MS    300U
+#define RELAY_DEFAULT_COOLDOWN_MS 300U
 
 typedef enum {
     RELAY_STATE_IDLE = 0,

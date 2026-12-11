@@ -14,7 +14,7 @@
 
 | Function | GPIO | D1 Mini Label | Mode | Behavior / Polarity |
 | :--- | :---: | :---: | :--- | :--- |
-| **Garage Relay** | `GPIO5` | `D1` | `OUTPUT` | Idle `LOW`. Pulse `HIGH` for `500 ms`, then `LOW` (momentary dry-contact). |
+| **Garage Relay** | `GPIO5` | `D1` | `OUTPUT` | Idle `LOW`. Pulse `HIGH` for `300 ms`, then `LOW` (momentary dry-contact). |
 | **Door Reed Sensor** | `GPIO4` | `D2` | `INPUT_PULLUP` | 50 ms software debounce. Default: `HIGH` = **Closed**, `LOW` = **Open** (configurable via `sensorInverted`). |
 | **Status LED** | `GPIO2` | `D4` | `OUTPUT` | `LED_BUILTIN` (active `LOW`). Status blink patterns for AP, WiFi, and OTA. |
 
@@ -23,7 +23,7 @@
 ## Physical Safety Guarantees
 
 1. **Safe Boot State:** `digitalWrite(PIN_RELAY, LOW)` is executed before `pinMode(PIN_RELAY, OUTPUT)` at the very start of `setup()`.
-2. **Non-Blocking Pulse & Cooldown:** The 500 ms relay pulse is driven by a non-blocking state machine in `loop()` with a 1000 ms minimum cooldown between triggers.
+2. **Non-Blocking Pulse & Cooldown:** The 300 ms relay pulse is driven by a non-blocking state machine in `loop()` with a 300 ms minimum cooldown between triggers.
 3. **Anti-Replay:** Remote cloud commands include a unique `id` and server timestamp (`requestedAtMs`). Commands older than 30 s or matching `lastHandledCommandId` are ignored.
 
 ## Pre-Installation Bench Checklist

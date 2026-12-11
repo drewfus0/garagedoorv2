@@ -120,7 +120,7 @@ export function renderDevices(
       addMeta("Last Ack", `${device.commandAck.status}${ackTime ? ` (${ackTime})` : ""}`);
     }
 
-    // Primary Toggle button (respects 1s cooldown after 500ms pulse)
+    // Primary Toggle button (respects 300ms cooldown after 300ms pulse)
     const actionsWrap = el("div", "device-actions");
     const toggleBtn = el("button", "btn btn-primary btn-full", "Toggle Garage Door");
     toggleBtn.type = "button";
