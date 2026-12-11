@@ -21,6 +21,8 @@ Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Fireb
 - [Hardware Specification & Bench Testing](docs/HARDWARE.md)
 - [API & Realtime Database Specification](docs/API_SPEC.md)
 - [Rebuild Blueprint](REBUILD_BLUEPRINT.md)
+- [ESP8266 Bench & Firmware Workflow Skill](.agents/skills/esp8266-bench-workflow/SKILL.md)
+- [Cross-Stack Release & Verification Skill](.agents/skills/garage-release-checklist/SKILL.md)
 
 ## Quickstart
 
