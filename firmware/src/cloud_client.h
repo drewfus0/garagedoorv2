@@ -69,6 +69,8 @@ private:
     bool stopped_ = false;
     bool stateDirty_ = false;
     bool ackPending_ = false;
+    bool ackImmediate_ = false;
+    uint32_t ackQueuedAtMs_ = 0;
     String pendingAckId_;
     String pendingAckStatus_;
     uint32_t restFinishedAtMs_ = 0;

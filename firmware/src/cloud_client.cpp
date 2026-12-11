@@ -16,12 +16,17 @@ namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L; // Nov 2023
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t REBOOT_DELAY_MS = 1500U;
-constexpr uint32_t STREAM_REOPEN_DELAY_MS = 500U;
+constexpr uint32_t STREAM_REOPEN_DELAY_MS = 50U;
+// Debounce toggle commandAcks so rapid taps (e.g. open -> stop -> reverse at ~1s cadence)
+// keep the SSE stream continuously open instead of tearing down TLS on every tap.
+constexpr uint32_t ACK_DEBOUNCE_MS = 2500U;
 
 CloudClient *gActiveCloudClient = nullptr;
 } // namespace
 
 struct CloudClient::Impl {
+    BearSSL::Session restSession;
+    BearSSL::Session streamSession;
     BearSSL::WiFiClientSecure restSsl;
     BearSSL::WiFiClientSecure streamSsl;
     AsyncClientClass restClient;
@@ -193,10 +198,12 @@ void CloudClient::startFirebase() {
     impl_->restSsl.setTrustAnchors(trustAnchors_);
     impl_->restSsl.setX509Time(now);
     impl_->restSsl.setBufferSizes(2048, 1024);
+    impl_->restSsl.setSession(&impl_->restSession);
 
     impl_->streamSsl.setTrustAnchors(trustAnchors_);
     impl_->streamSsl.setX509Time(now);
     impl_->streamSsl.setBufferSizes(2048, 512);
+    impl_->streamSsl.setSession(&impl_->streamSession);
 
     impl_->userAuth = new UserAuth(
         fb.apiKey.c_str(),
@@ -306,6 +313,9 @@ void CloudClient::publishCommandAck(const String &cmdId, const char *status) {
     pendingAckId_ = cmdId;
     pendingAckStatus_ = status;
     ackPending_ = true;
+    ackQueuedAtMs_ = millis();
+    // Flush OTA/reboot acks right away; debounce toggle/cooldown/stale acks to keep SSE hot.
+    ackImmediate_ = (strcmp(status, "ota_scheduled") == 0 || strcmp(status, "rebooting") == 0);
 }
 
 void CloudClient::flushPendingWrites() {
@@ -378,8 +388,7 @@ void CloudClient::handleCommandJson(const String &payload) {
 
         case CMD_DECISION_IGNORE_STALE:
             Serial.printf("[cloud] Ignoring stale command id=%s (older than 30s)\n", cmdId.c_str());
-            store_->config().lastHandledCommandId = cmdId;
-            store_->save();
+            store_->saveLastHandledCommandId(cmdId);
             publishCommandAck(cmdId, "ignored_stale");
             return;
 
@@ -388,8 +397,7 @@ void CloudClient::handleCommandJson(const String &payload) {
     }
 
     // Persist handled command ID BEFORE executing action so crashes/reboots cannot replay it.
-    store_->config().lastHandledCommandId = cmdId;
-    store_->save();
+    store_->saveLastHandledCommandId(cmdId);
 
     if (action == CMD_ACTION_TOGGLE) {
         if (relay_controller_trigger(relay_, millis())) {
@@ -471,7 +479,10 @@ void CloudClient::loop() {
     }
 
     // Flush queued state/ack writes by briefly pausing SSE stream, then reopening once idle.
-    if ((ackPending_ || stateDirty_) && impl_->restClient.taskCount() == 0) {
+    // Toggle acks wait for ACK_DEBOUNCE_MS of quiet time so rapid taps keep SSE continuously open.
+    bool ackReadyToFlush = ackPending_ &&
+        (ackImmediate_ || (uint32_t)(nowMs - ackQueuedAtMs_) >= ACK_DEBOUNCE_MS);
+    if ((ackReadyToFlush || stateDirty_) && impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
         return;
     }

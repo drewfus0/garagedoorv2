@@ -16,6 +16,7 @@
 namespace {
 constexpr const char *CONFIG_PATH = "/config.json";
 constexpr const char *CONFIG_TMP_PATH = "/config.tmp";
+constexpr const char *LAST_CMD_PATH = "/last_cmd.txt";
 } // namespace
 
 void ConfigStore::fillRandomBytes(uint8_t *out, size_t len) {
@@ -152,6 +153,18 @@ bool ConfigStore::load() {
     config_.apPassword = doc["apPassword"] | "";
     config_.lastHandledCommandId = doc["lastHandledCommandId"] | "";
 
+    if (LittleFS.exists(LAST_CMD_PATH)) {
+        File cmdFile = LittleFS.open(LAST_CMD_PATH, "r");
+        if (cmdFile) {
+            String storedId = cmdFile.readString();
+            cmdFile.close();
+            storedId.trim();
+            if (!storedId.isEmpty()) {
+                config_.lastHandledCommandId = storedId;
+            }
+        }
+    }
+
     JsonArray networks = doc["wifiNetworks"].as<JsonArray>();
     config_.wifiCount = 0;
     if (!networks.isNull()) {
@@ -233,6 +246,20 @@ bool ConfigStore::save() {
         return false;
     }
 
+    return true;
+}
+
+bool ConfigStore::saveLastHandledCommandId(const String &cmdId) {
+    config_.lastHandledCommandId = cmdId;
+    if (!mounted_) {
+        return false;
+    }
+    File f = LittleFS.open(LAST_CMD_PATH, "w");
+    if (!f) {
+        return false;
+    }
+    f.print(cmdId);
+    f.close();
     return true;
 }
 

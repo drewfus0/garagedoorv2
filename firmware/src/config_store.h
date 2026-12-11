@@ -37,6 +37,8 @@ public:
     bool begin();
     bool load();
     bool save();
+    // Lightweight persistence for lastHandledCommandId without re-serializing /config.json.
+    bool saveLastHandledCommandId(const String &cmdId);
 
     DeviceConfig &config() { return config_; }
     const DeviceConfig &config() const { return config_; }
