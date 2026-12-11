@@ -61,14 +61,14 @@ function showView(active: "loading" | "auth" | "not-allowlisted" | "dashboard"):
   viewDashboard.hidden = active !== "dashboard";
 }
 
-function showStatus(message: string, durationMs = 5000): void {
+function showStatus(message: string, durationMs = 3000): void {
   statusBanner.textContent = message;
-  statusBanner.hidden = false;
+  statusBanner.classList.add("is-visible");
   if (statusTimer !== undefined) {
     window.clearTimeout(statusTimer);
   }
   statusTimer = window.setTimeout(() => {
-    statusBanner.hidden = true;
+    statusBanner.classList.remove("is-visible");
   }, durationMs);
 }
 
