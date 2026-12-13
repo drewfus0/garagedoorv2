@@ -5,11 +5,17 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.garagedoor.v2.GarageApp
+import com.garagedoor.v2.data.AccessRequestRecord
 import com.garagedoor.v2.data.CloudSyncState
 import com.garagedoor.v2.data.ControlRoute
+import com.garagedoor.v2.data.DeviceAccessLevel
 import com.garagedoor.v2.data.DeviceAction
+import com.garagedoor.v2.data.DeviceDirectoryEntry
 import com.garagedoor.v2.data.GarageDevice
+import com.garagedoor.v2.data.SelfAccessState
 import com.garagedoor.v2.data.ToggleOutcome
+import com.garagedoor.v2.data.UserAccessRecord
+import com.garagedoor.v2.data.UserRole
 import com.garagedoor.v2.local.LocalCallResult
 import com.garagedoor.v2.local.SavedWifiNetworkDto
 import com.garagedoor.v2.local.ScannedWifiNetworkDto
@@ -27,8 +33,15 @@ import kotlinx.coroutines.launch
 data class GarageUiState(
     val user: FirebaseUser? = null,
     val offlineLanMode: Boolean = false,
+    val selfAccess: SelfAccessState = SelfAccessState.Loading,
+    val ownPendingRequest: AccessRequestRecord? = null,
+    val deviceDirectory: List<DeviceDirectoryEntry> = emptyList(),
     val cloudState: CloudSyncState = CloudSyncState.Idle,
     val devices: List<GarageDevice> = emptyList(),
+    val allUsers: List<UserAccessRecord> = emptyList(),
+    val accessRequests: List<AccessRequestRecord> = emptyList(),
+    val showUserManagement: Boolean = false,
+    val isUserActionBusy: Boolean = false,
     val cooldownUntilByDevice: Map<String, Long> = emptyMap(),
     val isSigningIn: Boolean = false,
     val authError: String? = null,
@@ -60,22 +73,93 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         user = user,
                         authError = null,
-                        offlineLanMode = if (user != null) false else it.offlineLanMode
+                        offlineLanMode = if (user != null) false else it.offlineLanMode,
+                        showUserManagement = if (user == null) false else it.showUserManagement
+                    )
+                }
+            }
+        }
+
+        val selfAccessFlow = authRepo.observeAuthState().flatMapLatest { user ->
+            if (user == null) {
+                flowOf(SelfAccessState.NotAllowlisted(null))
+            } else {
+                retryTrigger.flatMapLatest { firebaseSource.observeSelfAccess() }
+            }
+        }
+
+        viewModelScope.launch {
+            selfAccessFlow.collect { access ->
+                _uiState.update { state ->
+                    val canManage = (access as? SelfAccessState.Allowed)?.access?.canManageAnyUsers == true
+                    state.copy(
+                        selfAccess = access,
+                        showUserManagement = if (canManage) state.showUserManagement else false
                     )
                 }
             }
         }
 
         viewModelScope.launch {
-            val cloudFlow = authRepo.observeAuthState().flatMapLatest { user ->
-                if (user == null) {
-                    flowOf(CloudSyncState.Idle)
-                } else {
-                    retryTrigger.flatMapLatest { firebaseSource.observeDevices() }
+            authRepo.observeAuthState().flatMapLatest { user ->
+                if (user == null) flowOf(emptyList()) else firebaseSource.observeDeviceDirectory()
+            }.collect { dir ->
+                _uiState.update { it.copy(deviceDirectory = dir) }
+            }
+        }
+
+        viewModelScope.launch {
+            authRepo.observeAuthState().flatMapLatest { user ->
+                if (user == null) flowOf(null) else firebaseSource.observeSelfAccessRequest()
+            }.collect { req ->
+                _uiState.update { it.copy(ownPendingRequest = req) }
+            }
+        }
+
+        viewModelScope.launch {
+            val cloudFlow = selfAccessFlow.flatMapLatest { selfState ->
+                when (selfState) {
+                    is SelfAccessState.Allowed -> firebaseSource.observeDevicesForAccess(selfState.access)
+                    is SelfAccessState.NotAllowlisted -> flowOf(CloudSyncState.PermissionDenied)
+                    is SelfAccessState.Error -> flowOf(CloudSyncState.Error(selfState.message))
+                    is SelfAccessState.Loading -> flowOf(CloudSyncState.Loading)
                 }
             }
             repo.observeMergedDevices(cloudFlow).collect { (cloudState, devices) ->
                 _uiState.update { it.copy(cloudState = cloudState, devices = devices) }
+                val isAdmin = (_uiState.value.selfAccess as? SelfAccessState.Allowed)?.access?.isAdmin == true
+                if (isAdmin && cloudState is CloudSyncState.Connected) {
+                    val entries = cloudState.devices.map {
+                        DeviceDirectoryEntry(id = it.id, name = it.name?.ifBlank { null } ?: "Garage ${it.id}")
+                    }
+                    firebaseSource.syncDeviceDirectory(entries, _uiState.value.deviceDirectory)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            selfAccessFlow.flatMapLatest { selfState ->
+                val access = (selfState as? SelfAccessState.Allowed)?.access
+                if (access != null && access.canManageAnyUsers) {
+                    firebaseSource.observeAllUsers()
+                } else {
+                    flowOf(emptyList())
+                }
+            }.collect { users ->
+                _uiState.update { it.copy(allUsers = users) }
+            }
+        }
+
+        viewModelScope.launch {
+            selfAccessFlow.flatMapLatest { selfState ->
+                val access = (selfState as? SelfAccessState.Allowed)?.access
+                if (access != null && access.canManageAnyUsers) {
+                    firebaseSource.observeAccessRequests()
+                } else {
+                    flowOf(emptyList())
+                }
+            }.collect { reqs ->
+                _uiState.update { it.copy(accessRequests = reqs) }
             }
         }
     }
@@ -121,7 +205,13 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun signOut() {
         authRepo.signOut()
-        _uiState.update { it.copy(selectedConfigDeviceId = null, statusMessage = "Signed out") }
+        _uiState.update {
+            it.copy(
+                selectedConfigDeviceId = null,
+                showUserManagement = false,
+                statusMessage = "Signed out"
+            )
+        }
     }
 
     fun retryAllowlistCheck() {
@@ -130,6 +220,179 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun openUserManagement() {
+        _uiState.update { it.copy(showUserManagement = true) }
+    }
+
+    fun closeUserManagement() {
+        _uiState.update { it.copy(showUserManagement = false) }
+    }
+
+    fun submitAccessRequest(
+        displayName: String,
+        note: String,
+        requestedDeviceId: String? = null,
+        requestedLevel: DeviceAccessLevel? = null
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.submitAccessRequest(
+                displayName = displayName,
+                note = note,
+                requestedDeviceId = requestedDeviceId,
+                requestedLevel = requestedLevel
+            )
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "Access request submitted" },
+                        onFailure = { e -> e.localizedMessage ?: "Failed to submit request" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun cancelAccessRequest() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.cancelAccessRequest()
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "Access request cancelled" },
+                        onFailure = { e -> e.localizedMessage ?: "Failed to cancel request" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun approveAccessRequest(
+        req: AccessRequestRecord,
+        role: UserRole,
+        deviceGrants: Map<String, DeviceAccessLevel>
+    ) {
+        val existingUser = _uiState.value.allUsers.firstOrNull { it.uid == req.uid }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.approveAccessRequest(req, role, deviceGrants, existingUser)
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "Approved ${req.displayName.ifBlank { req.email }}" },
+                        onFailure = { e -> e.localizedMessage ?: "Approval failed" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun denyAccessRequest(req: AccessRequestRecord) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.denyAccessRequest(req.uid)
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "Denied request" },
+                        onFailure = { e -> e.localizedMessage ?: "Deny failed" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun upsertUserByUid(
+        targetUid: String,
+        email: String,
+        displayName: String,
+        role: UserRole,
+        deviceGrants: Map<String, DeviceAccessLevel>
+    ) {
+        val existing = _uiState.value.allUsers.firstOrNull { it.uid == targetUid.trim() }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.upsertUserByUid(
+                targetUid = targetUid,
+                email = email,
+                displayName = displayName,
+                role = role,
+                deviceGrants = deviceGrants,
+                existingUser = existing
+            )
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "Saved user access" },
+                        onFailure = { e -> e.localizedMessage ?: "Failed to save user" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateUserRole(targetUid: String, newRole: UserRole) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.updateUserRole(targetUid, newRole)
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "Updated role to ${newRole.wireValue}" },
+                        onFailure = { e -> e.localizedMessage ?: "Role update failed" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateUserDeviceLevel(
+        targetUid: String,
+        deviceId: String,
+        level: DeviceAccessLevel
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.updateUserDeviceLevel(
+                targetUid = targetUid,
+                deviceId = deviceId,
+                level = level
+            )
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "Updated access level to ${level.label}" },
+                        onFailure = { e -> e.localizedMessage ?: "Permission update failed" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeUser(targetUid: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUserActionBusy = true) }
+            val res = firebaseSource.removeUser(targetUid)
+            _uiState.update {
+                it.copy(
+                    isUserActionBusy = false,
+                    statusMessage = res.fold(
+                        onSuccess = { "User removed" },
+                        onFailure = { e -> e.localizedMessage ?: "Failed to remove user" }
+                    )
+                )
+            }
+        }
     }
 
     fun toggleDevice(device: GarageDevice) {

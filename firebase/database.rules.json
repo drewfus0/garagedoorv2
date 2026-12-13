@@ -5,16 +5,115 @@
 
     "accessControl": {
       ".read": false,
-      ".write": false
+      ".write": false,
+
+      "devices": {
+        ".read": false,
+        ".write": false
+      },
+
+      "users": {
+        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin' || root.child('accessControl/managers').child(auth.uid).exists())",
+
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && (((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') && (auth.uid !== $uid || newData.val() === true || newData.child('role').val() === 'admin')) || (!data.exists() && root.child('accessControl/managers').child(auth.uid).exists() && newData.exists() && newData.child('role').val() === 'member' && newData.child('devices').exists()))",
+          ".validate": "(newData.val() === true && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')) || newData.hasChildren(['role'])",
+
+          "role": {
+            ".validate": "(newData.val() === 'admin' && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')) || newData.val() === 'member'"
+          },
+          "email": {
+            ".validate": "newData.isString() && newData.val().length <= 128"
+          },
+          "displayName": {
+            ".validate": "newData.isString() && newData.val().length <= 64"
+          },
+          "addedAtMs": {
+            ".validate": "newData.isNumber()"
+          },
+          "addedBy": {
+            ".validate": "newData.isString() && newData.val().length <= 128"
+          },
+
+          "devices": {
+            "$deviceId": {
+              ".write": "auth != null && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users' && root.child('accessControl/users').child($uid).val() !== true && root.child('accessControl/users').child($uid).child('role').val() !== 'admin'))",
+              ".validate": "(newData.val() === 'toggle' || newData.val() === 'ota_reboot' || newData.val() === 'manage_users') && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users' && root.child('accessControl/users').child($uid).val() !== true && root.child('accessControl/users').child($uid).child('role').val() !== 'admin')) && (newData.val() === 'manage_users' ? newData.parent().parent().parent().parent().child('managers').child($uid).child($deviceId).val() === true : !newData.parent().parent().parent().parent().child('managers').child($uid).child($deviceId).exists())"
+            }
+          },
+
+          "$other": {
+            ".validate": false
+          }
+        }
+      },
+
+      "managers": {
+        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+          "$deviceId": {
+            ".write": "auth != null && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users' && root.child('accessControl/users').child($uid).val() !== true && root.child('accessControl/users').child($uid).child('role').val() !== 'admin'))",
+            ".validate": "newData.val() === true && newData.parent().parent().parent().child('users').child($uid).child('devices').child($deviceId).val() === 'manage_users'"
+          }
+        }
+      }
+    },
+
+    "deviceDirectory": {
+      ".read": "auth != null",
+      "$deviceId": {
+        ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin' || root.child('accessControl/devices').child(auth.uid).val() === $deviceId)",
+        ".validate": "newData.hasChildren(['name'])",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+
+    "accessRequests": {
+      ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin' || root.child('accessControl/managers').child(auth.uid).exists())",
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && (auth.uid === $uid || ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin' || root.child('accessControl/managers').child(auth.uid).exists()) && !newData.exists()))",
+        ".validate": "newData.hasChildren(['email', 'requestedAtMs'])",
+        "email": {
+          ".validate": "newData.isString() && newData.val().length <= 128"
+        },
+        "displayName": {
+          ".validate": "newData.isString() && newData.val().length <= 64"
+        },
+        "requestedDeviceId": {
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64"
+        },
+        "requestedLevel": {
+          ".validate": "newData.val() === 'toggle' || newData.val() === 'ota_reboot' || newData.val() === 'manage_users'"
+        },
+        "note": {
+          ".validate": "newData.isString() && newData.val().length <= 200"
+        },
+        "requestedAtMs": {
+          ".validate": "newData.val() === now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
     },
 
     "devices": {
-      ".read": "auth != null && root.child('accessControl/users').child(auth.uid).val() === true",
+      ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
 
       "$deviceId": {
         ".read": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
 
         "meta": {
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
           ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
           "name": { ".validate": "newData.isString() && newData.val().length <= 64" },
           "firmwareVersion": { ".validate": "newData.isString() && newData.val().length <= 32" },
@@ -25,6 +124,7 @@
         },
 
         "state": {
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
           ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
           ".validate": "newData.hasChildren(['door', 'updatedAtSec'])",
           "door": { ".validate": "newData.val() === 'open' || newData.val() === 'closed' || newData.val() === 'unknown'" },
@@ -35,7 +135,8 @@
         },
 
         "command": {
-          ".write": "auth != null && root.child('accessControl/users').child(auth.uid).val() === true && newData.exists()",
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
+          ".write": "auth != null && newData.exists() && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (newData.child('action').val() === 'toggle' && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')) || ((newData.child('action').val() === 'ota_update' || newData.child('action').val() === 'reboot') && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')))",
           ".validate": "newData.hasChildren(['id', 'action', 'requestedAtMs', 'requestedBy'])",
           "id": { ".validate": "newData.isString() && newData.val().length >= 8 && newData.val().length <= 64" },
           "action": { ".validate": "newData.val() === 'toggle' || newData.val() === 'ota_update' || newData.val() === 'reboot'" },
@@ -45,6 +146,7 @@
         },
 
         "commandAck": {
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
           ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId && newData.exists()",
           ".validate": "newData.hasChildren(['id', 'status', 'handledAtSec'])",
           "id": { ".validate": "newData.isString() && newData.val().length >= 8 && newData.val().length <= 64" },
@@ -54,6 +156,7 @@
         },
 
         "localSecret": {
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
           ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId && newData.exists()",
           ".validate": "newData.isString() && newData.val().length === 64"
         },

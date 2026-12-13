@@ -13,10 +13,47 @@
 {
   "accessControl": {
     "users": {
-      "<userUid>": true
+      "<adminUid>": true,
+      "<structuredAdminUid>": {
+        "role": "admin",
+        "email": "admin@example.com",
+        "displayName": "Owner",
+        "addedAtMs": 1730000000000,
+        "addedBy": "<adminUid>"
+      },
+      "<memberUid>": {
+        "role": "member",
+        "email": "member@example.com",
+        "displayName": "Family Member",
+        "addedAtMs": 1730000000000,
+        "addedBy": "<adminUid>",
+        "devices": {
+          "<deviceId>": "toggle"
+        }
+      }
+    },
+    "managers": {
+      "<managerUid>": {
+        "<deviceId>": true
+      }
     },
     "devices": {
       "<deviceUid>": "<deviceId>"
+    }
+  },
+  "deviceDirectory": {
+    "<deviceId>": {
+      "name": "Main Garage"
+    }
+  },
+  "accessRequests": {
+    "<requesterUid>": {
+      "email": "requester@example.com",
+      "displayName": "Guest",
+      "requestedDeviceId": "<deviceId>",
+      "requestedLevel": "toggle",
+      "note": "Optional note",
+      "requestedAtMs": 1730000100000
     }
   },
   "devices": {
@@ -51,8 +88,13 @@
 ```
 
 ### Security Invariants
-- `/accessControl` is non-readable and non-writable by all clients (managed via Firebase Console / Admin SDK only).
-- Allowlisted users (`accessControl/users/{uid} === true`) can read `/devices` and write `/devices/{deviceId}/command` where `requestedBy === auth.uid` and `requestedAtMs === now`.
+- `/accessControl` root and `/accessControl/devices` are non-readable and non-writable by all clients (device UID mappings are managed via Firebase Console / Admin SDK only).
+- **Global Admins** (`accessControl/users/{uid} === true` or `role === "admin"`) can read all `/devices` (including `localSecret`), write any command to `/devices/{deviceId}/command`, manage all users in `/accessControl/users` (except self-deletion/self-demotion), and manage `/accessRequests`.
+- **Per-Device Members** (`accessControl/users/{uid}/role === "member"`) have a hierarchical access level per device under `devices/{deviceId}`:
+  - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
+  - `"ota_reboot"`: everything in `"toggle"`, plus read `localSecret` and write `action: "ota_update" | "reboot"`.
+  - `"manage_users"`: everything in `"ota_reboot"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
+- **Authenticated non-allowlisted users** can read their own `/accessControl/users/{uid}` and create/update/delete their own `/accessRequests/{uid}`.
 - Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, and `localSecret`.
 
 ---
@@ -82,7 +124,7 @@ All responses use `Content-Type: application/json`.
 | `GET` | `/api/v1/info` | No | `{ deviceId, name, firmwareVersion, apiVersion, mode }` |
 | `GET` | `/api/v1/challenge` | No | `{ nonce, expiresInSec }` |
 | `GET` | `/api/v1/status` | HMAC | `{ doorState, uptimeSec, freeHeap, rssi, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
-| `POST` | `/api/v1/toggle` | HMAC | Triggers 500 ms relay pulse. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |
+| `POST` | `/api/v1/toggle` | HMAC | Triggers 300 ms relay pulse. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |
 | `GET` | `/api/v1/wifi/networks` | HMAC | `{ networks: [{ ssid, enabled }] }` (passwords omitted). |
 | `GET` | `/api/v1/wifi/scan` | HMAC | `{ networks: [{ ssid, rssi, channel, encryption }] }` |
 | `POST` | `/api/v1/wifi/networks` | HMAC | Body `{ ssid, password?, enabled? }`. Adds or updates saved WiFi network (empty password preserves existing password on update). |
@@ -104,13 +146,13 @@ Served over HTTPS from the hardcoded Firebase Hosting origin (`https://rainbowga
 
 ```json
 {
-  "version": "2.0.0-alpha.3",
-  "size": 568128,
+  "version": "2.0.0-alpha.7",
+  "size": 575552,
   "sha256": "<64-char-lowercase-hex-sha256>",
-  "path": "firmware.bin",
-  "builtAtUtc": "2026-12-10T23:09:13Z"
+  "path": "firmware-2.0.0-alpha.7.bin",
+  "builtAtUtc": "2026-12-11T00:34:29Z"
 }
 ```
 
 - Verified via pinned Root CA (`BearSSL::X509List` in `PROGMEM`, never `setInsecure()`).
-- Binary fetched with HTTP/1.0 (unchunked stream) and full 16 KB BearSSL RX buffer; exact byte count and streaming SHA-256 digest must match before `Update.end(true)` and reboot.
+- Binary fetched in 2 KB HTTP Range slices (`206 Partial Content`) over a reused Keep-Alive TLS session with a 4 KB BearSSL RX buffer; exact byte count and streaming SHA-256 digest must match before `Update.end(true)` and reboot.

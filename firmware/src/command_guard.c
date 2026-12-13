@@ -106,6 +106,9 @@ static bool parse_semver(const char *s, SemVer *out) {
     out->patch = strtoul(s, &end, 10);
 
     if (*end == '-') {
+        if (end[1] == '\0' || end[1] == '+') {
+            return false;
+        }
         out->prerelease = end + 1;
     } else if (*end == '\0' || *end == '+') {
         out->prerelease = NULL;
@@ -113,6 +116,88 @@ static bool parse_semver(const char *s, SemVer *out) {
         return false;
     }
     return true;
+}
+
+static size_t prerelease_end_len(const char *s) {
+    size_t len = 0U;
+    while (s[len] != '\0' && s[len] != '+') {
+        ++len;
+    }
+    return len;
+}
+
+static bool is_all_digits(const char *s, size_t len) {
+    if (len == 0U) {
+        return false;
+    }
+    for (size_t i = 0U; i < len; ++i) {
+        if (!isdigit((unsigned char)s[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int compare_numeric_tokens(const char *a, size_t a_len, const char *b, size_t b_len) {
+    while (a_len > 1U && *a == '0') {
+        ++a;
+        --a_len;
+    }
+    while (b_len > 1U && *b == '0') {
+        ++b;
+        --b_len;
+    }
+    if (a_len != b_len) {
+        return (a_len < b_len) ? -1 : 1;
+    }
+    int cmp = memcmp(a, b, a_len);
+    if (cmp < 0) return -1;
+    if (cmp > 0) return 1;
+    return 0;
+}
+
+static int compare_prerelease(const char *a, const char *b) {
+    const char *a_end = a + prerelease_end_len(a);
+    const char *b_end = b + prerelease_end_len(b);
+
+    while (a < a_end && b < b_end) {
+        const char *a_dot = (const char *)memchr(a, '.', (size_t)(a_end - a));
+        const char *b_dot = (const char *)memchr(b, '.', (size_t)(b_end - b));
+        size_t a_len = (a_dot != NULL) ? (size_t)(a_dot - a) : (size_t)(a_end - a);
+        size_t b_len = (b_dot != NULL) ? (size_t)(b_dot - b) : (size_t)(b_end - b);
+
+        bool a_num = is_all_digits(a, a_len);
+        bool b_num = is_all_digits(b, b_len);
+
+        int cmp = 0;
+        if (a_num && b_num) {
+            cmp = compare_numeric_tokens(a, a_len, b, b_len);
+        } else if (a_num != b_num) {
+            // SemVer 2.0.0 §11.4.3: numeric identifiers always have lower precedence than non-numeric.
+            cmp = a_num ? -1 : 1;
+        } else {
+            size_t min_len = (a_len < b_len) ? a_len : b_len;
+            cmp = memcmp(a, b, min_len);
+            if (cmp < 0) {
+                cmp = -1;
+            } else if (cmp > 0) {
+                cmp = 1;
+            } else if (a_len != b_len) {
+                cmp = (a_len < b_len) ? -1 : 1;
+            }
+        }
+
+        if (cmp != 0) {
+            return cmp;
+        }
+
+        a = (a_dot != NULL) ? (a_dot + 1) : a_end;
+        b = (b_dot != NULL) ? (b_dot + 1) : b_end;
+    }
+
+    if (a < a_end) return 1;
+    if (b < b_end) return -1;
+    return 0;
 }
 
 int ota_compare_semver(const char *a, const char *b) {
@@ -132,10 +217,7 @@ int ota_compare_semver(const char *a, const char *b) {
     if (va.prerelease == NULL) return 1;
     if (vb.prerelease == NULL) return -1;
 
-    int cmp = strcmp(va.prerelease, vb.prerelease);
-    if (cmp < 0) return -1;
-    if (cmp > 0) return 1;
-    return 0;
+    return compare_prerelease(va.prerelease, vb.prerelease);
 }
 
 bool ota_is_safe_filename(const char *name) {

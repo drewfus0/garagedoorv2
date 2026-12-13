@@ -7,13 +7,17 @@ import {
   assertFails,
   assertSucceeds,
 } from "@firebase/rules-unit-testing";
-import { ref, get, set, remove, serverTimestamp } from "firebase/database";
+import { ref, get, set, update, remove, serverTimestamp } from "firebase/database";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const RULES_PATH = resolve(__dirname, "../database.rules.json");
 
 const PROJECT_ID = "demo-garagedoor-v2";
-const USER_UID = "user-alice";
+const USER_UID = "user-alice"; // legacy `true` admin
+const STRUCTURED_ADMIN_UID = "user-admin2";
+const TOGGLE_MEMBER_UID = "user-toggle";
+const OTA_MEMBER_UID = "user-ota";
+const MANAGER_UID = "user-manager";
 const UNAUTHORIZED_UID = "user-eve";
 const DEVICE_A_UID = "device-uid-a";
 const DEVICE_B_UID = "device-uid-b";
@@ -48,10 +52,60 @@ beforeEach(async () => {
       accessControl: {
         users: {
           [USER_UID]: true,
+          [STRUCTURED_ADMIN_UID]: {
+            role: "admin",
+            email: "admin2@example.com",
+            displayName: "Admin Two",
+            addedAtMs: 1730000000000,
+            addedBy: USER_UID,
+          },
+          [TOGGLE_MEMBER_UID]: {
+            role: "member",
+            email: "toggle@example.com",
+            displayName: "Toggle Member",
+            devices: {
+              [DEVICE_A_ID]: "toggle",
+            },
+          },
+          [OTA_MEMBER_UID]: {
+            role: "member",
+            email: "ota@example.com",
+            displayName: "OTA Member",
+            devices: {
+              [DEVICE_A_ID]: "ota_reboot",
+            },
+          },
+          [MANAGER_UID]: {
+            role: "member",
+            email: "manager@example.com",
+            displayName: "Device A Manager",
+            devices: {
+              [DEVICE_A_ID]: "manage_users",
+            },
+          },
+        },
+        managers: {
+          [MANAGER_UID]: {
+            [DEVICE_A_ID]: true,
+          },
         },
         devices: {
           [DEVICE_A_UID]: DEVICE_A_ID,
           [DEVICE_B_UID]: DEVICE_B_ID,
+        },
+      },
+      deviceDirectory: {
+        [DEVICE_A_ID]: { name: "Main Garage" },
+        [DEVICE_B_ID]: { name: "Workshop Garage" },
+      },
+      accessRequests: {
+        [UNAUTHORIZED_UID]: {
+          email: "eve@example.com",
+          displayName: "Eve",
+          requestedDeviceId: DEVICE_A_ID,
+          requestedLevel: "toggle",
+          note: "Please grant access",
+          requestedAtMs: 1730000050000,
         },
       },
       devices: {
@@ -89,6 +143,7 @@ describe("Unauthenticated & unauthorized access", () => {
     const db = testEnv.unauthenticatedContext().database();
     await assertFails(get(ref(db, "/")));
     await assertFails(get(ref(db, "/accessControl")));
+    await assertFails(get(ref(db, "/accessRequests")));
     await assertFails(get(ref(db, "/devices")));
     await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/state`)));
     await assertFails(
@@ -101,9 +156,11 @@ describe("Unauthenticated & unauthorized access", () => {
     );
   });
 
-  it("denies all reads and writes for authenticated non-allowlisted users", async () => {
+  it("denies device and admin reads/writes for non-allowlisted users, but allows own access record & accessRequest", async () => {
     const db = testEnv.authenticatedContext(UNAUTHORIZED_UID).database();
     await assertFails(get(ref(db, "/accessControl")));
+    await assertFails(get(ref(db, "/accessControl/users")));
+    await assertFails(get(ref(db, "/accessRequests")));
     await assertFails(get(ref(db, "/devices")));
     await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}`)));
     await assertFails(
@@ -114,31 +171,104 @@ describe("Unauthenticated & unauthorized access", () => {
         requestedBy: UNAUTHORIZED_UID,
       })
     );
+
+    // Can read names-only /deviceDirectory, own user record, and manage own accessRequest
+    await assertSucceeds(get(ref(db, "/deviceDirectory")));
+    await assertFails(set(ref(db, `/deviceDirectory/${DEVICE_A_ID}`), { name: "Hacked" }));
+    await assertSucceeds(get(ref(db, `/accessControl/users/${UNAUTHORIZED_UID}`)));
+    await assertSucceeds(get(ref(db, `/accessRequests/${UNAUTHORIZED_UID}`)));
+    await assertSucceeds(
+      set(ref(db, `/accessRequests/${UNAUTHORIZED_UID}`), {
+        email: "eve@example.com",
+        displayName: "Eve Updated",
+        requestedDeviceId: DEVICE_A_ID,
+        requestedLevel: "ota_reboot",
+        note: "Hello",
+        requestedAtMs: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      set(ref(db, `/accessRequests/${UNAUTHORIZED_UID}`), {
+        email: "eve@example.com",
+        displayName: "Eve",
+        requestedDeviceId: DEVICE_A_ID,
+        requestedLevel: "admin",
+        requestedAtMs: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(remove(ref(db, `/accessRequests/${UNAUTHORIZED_UID}`)));
+
+    // Cannot read or write another user's accessRequest or self-promote
+    await assertFails(get(ref(db, "/accessRequests/other-user")));
+    await assertFails(
+      set(ref(db, "/accessRequests/other-user"), {
+        email: "x@example.com",
+        requestedAtMs: serverTimestamp(),
+      })
+    );
+    await assertFails(set(ref(db, `/accessControl/users/${UNAUTHORIZED_UID}`), true));
   });
 });
 
-describe("Allowlisted human user permissions", () => {
-  it("can read /devices and individual device subtrees", async () => {
-    const db = testEnv.authenticatedContext(USER_UID).database();
-    await assertSucceeds(get(ref(db, "/devices")));
-    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/state`)));
-    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+describe("Global Admin permissions (legacy true & structured role: admin)", () => {
+  it("can read /devices, /accessControl/users, /accessRequests, and send any command", async () => {
+    for (const adminUid of [USER_UID, STRUCTURED_ADMIN_UID]) {
+      const db = testEnv.authenticatedContext(adminUid).database();
+      await assertSucceeds(get(ref(db, "/devices")));
+      await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+      await assertSucceeds(get(ref(db, "/accessControl/users")));
+      await assertSucceeds(get(ref(db, "/accessRequests")));
+      await assertSucceeds(
+        set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+          id: `cmd-${adminUid}-123456`,
+          action: "ota_update",
+          requestedAtMs: serverTimestamp(),
+          requestedBy: adminUid,
+        })
+      );
+    }
   });
 
-  it("cannot read or write /accessControl", async () => {
+  it("cannot read or write /accessControl/devices or /accessControl root", async () => {
     const db = testEnv.authenticatedContext(USER_UID).database();
     await assertFails(get(ref(db, "/accessControl")));
-    await assertFails(set(ref(db, `/accessControl/users/${UNAUTHORIZED_UID}`), true));
+    await assertFails(get(ref(db, "/accessControl/devices")));
+    await assertFails(set(ref(db, "/accessControl/devices/new-dev"), "garage-999999"));
   });
 
-  it("can write a valid command with serverTimestamp and own UID", async () => {
-    const db = testEnv.authenticatedContext(USER_UID).database();
+  it("can onboard users, grant permissions, and delete handled requests, but cannot self-delete or self-demote", async () => {
+    const db = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+
+    // Self-delete and self-demote are blocked
+    await assertFails(remove(ref(db, `/accessControl/users/${STRUCTURED_ADMIN_UID}`)));
+    await assertFails(set(ref(db, `/accessControl/users/${STRUCTURED_ADMIN_UID}/role`), "member"));
+
+    // Can self-upgrade legacy true or update own displayName while keeping admin role
     await assertSucceeds(
-      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
-        id: "cmd-abcdef123456",
-        action: "toggle",
-        requestedAtMs: serverTimestamp(),
-        requestedBy: USER_UID,
+      set(ref(db, `/accessControl/users/${STRUCTURED_ADMIN_UID}`), {
+        role: "admin",
+        email: "admin2@example.com",
+        displayName: "Admin Two Updated",
+        addedAtMs: serverTimestamp(),
+        addedBy: STRUCTURED_ADMIN_UID,
+      })
+    );
+
+    // Approve Eve as a member with manage_users on Device B (atomic multi-path update)
+    await assertSucceeds(
+      update(ref(db, "/"), {
+        [`accessControl/users/${UNAUTHORIZED_UID}`]: {
+          role: "member",
+          email: "eve@example.com",
+          displayName: "Eve",
+          addedAtMs: serverTimestamp(),
+          addedBy: STRUCTURED_ADMIN_UID,
+          devices: {
+            [DEVICE_B_ID]: "manage_users",
+          },
+        },
+        [`accessControl/managers/${UNAUTHORIZED_UID}/${DEVICE_B_ID}`]: true,
+        [`accessRequests/${UNAUTHORIZED_UID}`]: null,
       })
     );
   });
@@ -146,7 +276,6 @@ describe("Allowlisted human user permissions", () => {
   it("rejects commands with spoofed timestamp, spoofed requestedBy, invalid action, or extra fields", async () => {
     const db = testEnv.authenticatedContext(USER_UID).database();
 
-    // Spoofed timestamp (not ServerValue.TIMESTAMP / now)
     await assertFails(
       set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
         id: "cmd-abcdef123456",
@@ -156,7 +285,6 @@ describe("Allowlisted human user permissions", () => {
       })
     );
 
-    // Spoofed requestedBy
     await assertFails(
       set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
         id: "cmd-abcdef123456",
@@ -166,7 +294,6 @@ describe("Allowlisted human user permissions", () => {
       })
     );
 
-    // Invalid action
     await assertFails(
       set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
         id: "cmd-abcdef123456",
@@ -176,7 +303,6 @@ describe("Allowlisted human user permissions", () => {
       })
     );
 
-    // Short command ID
     await assertFails(
       set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
         id: "short",
@@ -186,7 +312,6 @@ describe("Allowlisted human user permissions", () => {
       })
     );
 
-    // Unexpected extra field
     await assertFails(
       set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
         id: "cmd-abcdef123456",
@@ -197,7 +322,6 @@ describe("Allowlisted human user permissions", () => {
       })
     );
 
-    // Deleting command is forbidden
     await assertFails(remove(ref(db, `/devices/${DEVICE_A_ID}/command`)));
   });
 
@@ -218,6 +342,191 @@ describe("Allowlisted human user permissions", () => {
     );
     await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/meta/name`), "Hacked"));
     await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/localSecret`), "f".repeat(64)));
+  });
+});
+
+describe("Per-device member permissions", () => {
+  it("toggle-only member can read granted device meta/state/commandAck and toggle, but not localSecret, ota/reboot, other devices, or user management", async () => {
+    const db = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+
+    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/meta`)));
+    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/state`)));
+    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/commandAck`)));
+    await assertSucceeds(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-toggle-12345",
+        action: "toggle",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: TOGGLE_MEMBER_UID,
+      })
+    );
+
+    // Denied: /devices root, device root, localSecret, ota_update, reboot, Device B, accessControl/users, accessRequests
+    await assertFails(get(ref(db, "/devices")));
+    await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}`)));
+    await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+    await assertFails(get(ref(db, `/devices/${DEVICE_B_ID}/state`)));
+    await assertFails(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-ota-12345678",
+        action: "ota_update",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: TOGGLE_MEMBER_UID,
+      })
+    );
+    await assertFails(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-reboot-12345",
+        action: "reboot",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: TOGGLE_MEMBER_UID,
+      })
+    );
+    // Existing member can submit a request for another device or higher level, and admin can approve without wiping existing devices
+    await assertSucceeds(
+      set(ref(db, `/accessRequests/${TOGGLE_MEMBER_UID}`), {
+        email: "toggle@example.com",
+        displayName: "Toggle Member",
+        requestedDeviceId: DEVICE_B_ID,
+        requestedLevel: "toggle",
+        requestedAtMs: serverTimestamp(),
+      })
+    );
+    const adminDb = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertSucceeds(
+      update(ref(adminDb, "/"), {
+        [`accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_B_ID}`]: "toggle",
+        [`accessRequests/${TOGGLE_MEMBER_UID}`]: null,
+      })
+    );
+    await assertSucceeds(get(ref(db, `/devices/${DEVICE_B_ID}/state`)));
+    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/state`)));
+  });
+
+  it("ota_reboot member can read localSecret and send toggle, ota_update, and reboot, but not manage users", async () => {
+    const db = testEnv.authenticatedContext(OTA_MEMBER_UID).database();
+
+    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+    await assertSucceeds(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-toggle-mem-1",
+        action: "toggle",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: OTA_MEMBER_UID,
+      })
+    );
+    await assertSucceeds(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-ota-member-1",
+        action: "ota_update",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: OTA_MEMBER_UID,
+      })
+    );
+    await assertSucceeds(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-reboot-mem-1",
+        action: "reboot",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: OTA_MEMBER_UID,
+      })
+    );
+    await assertFails(get(ref(db, "/accessControl/users")));
+    await assertFails(get(ref(db, "/accessRequests")));
+  });
+
+  it("manage_users manager can toggle, ota/reboot, read localSecret, and manage members on managed device only", async () => {
+    const db = testEnv.authenticatedContext(MANAGER_UID).database();
+
+    // Inherits toggle, ota_reboot, and localSecret on Device A
+    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+    await assertSucceeds(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-mgr-toggle-1",
+        action: "toggle",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: MANAGER_UID,
+      })
+    );
+    await assertSucceeds(
+      set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+        id: "cmd-mgr-ota-1234",
+        action: "ota_update",
+        requestedAtMs: serverTimestamp(),
+        requestedBy: MANAGER_UID,
+      })
+    );
+
+    // Can read user list and access requests
+    await assertSucceeds(get(ref(db, "/accessControl/users")));
+    await assertSucceeds(get(ref(db, "/accessRequests")));
+
+    // Can approve Eve on managed Device A
+    await assertSucceeds(
+      update(ref(db, "/"), {
+        [`accessControl/users/${UNAUTHORIZED_UID}`]: {
+          role: "member",
+          email: "eve@example.com",
+          displayName: "Eve",
+          addedAtMs: serverTimestamp(),
+          addedBy: MANAGER_UID,
+          devices: {
+            [DEVICE_A_ID]: "toggle",
+          },
+        },
+        [`accessRequests/${UNAUTHORIZED_UID}`]: null,
+      })
+    );
+
+    // Can promote existing member to ota_reboot or manage_users (with matching managers index) on Device A
+    await assertSucceeds(
+      set(ref(db, `/accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`), "ota_reboot")
+    );
+    await assertSucceeds(
+      update(ref(db, "/"), {
+        [`accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`]: "manage_users",
+        [`accessControl/managers/${TOGGLE_MEMBER_UID}/${DEVICE_A_ID}`]: true,
+      })
+    );
+
+    // Denied: invalid level string
+    await assertFails(
+      set(ref(db, `/accessControl/users/${OTA_MEMBER_UID}/devices/${DEVICE_A_ID}`), "superadmin")
+    );
+
+    // Denied: writing managers index without matching manage_users level
+    await assertFails(
+      set(ref(db, `/accessControl/managers/${OTA_MEMBER_UID}/${DEVICE_A_ID}`), true)
+    );
+
+    // Denied: setting manage_users without matching managers index
+    await assertFails(
+      set(ref(db, `/accessControl/users/${OTA_MEMBER_UID}/devices/${DEVICE_A_ID}`), "manage_users")
+    );
+
+    // Denied: creating a member on unmanaged Device B
+    await assertFails(
+      set(ref(db, "/accessControl/users/new-bob"), {
+        role: "member",
+        email: "bob@example.com",
+        devices: {
+          [DEVICE_B_ID]: "toggle",
+        },
+      })
+    );
+
+    // Denied: creating a global admin
+    await assertFails(
+      set(ref(db, "/accessControl/users/new-admin"), {
+        role: "admin",
+        email: "newadmin@example.com",
+      })
+    );
+
+    // Denied: modifying a Global Admin's permissions
+    await assertFails(
+      set(ref(db, `/accessControl/users/${STRUCTURED_ADMIN_UID}/devices/${DEVICE_A_ID}`), "toggle")
+    );
   });
 });
 

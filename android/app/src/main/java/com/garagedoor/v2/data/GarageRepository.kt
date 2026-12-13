@@ -36,10 +36,16 @@ class GarageRepository(
     private val localApi: LocalGarageApi,
     private val cloudApi: CloudGarageApi,
     private val discoveredLanFlow: StateFlow<Map<String, DiscoveredLanDevice>>,
-    private val secretStore: LocalSecretStore
+    private val secretStore: LocalSecretStore,
+    private val clockEpochSec: () -> Long = { System.currentTimeMillis() / 1000L }
 ) {
+    private data class CachedLanStatus(
+        val dto: LocalStatusDto,
+        val fetchedAtEpochSec: Long
+    )
+
     private val manualSecretsFlow = MutableStateFlow(secretStore.allSecrets())
-    private val lanStatusCache = MutableStateFlow<Map<String, LocalStatusDto>>(emptyMap())
+    private val lanStatusCache = MutableStateFlow<Map<String, CachedLanStatus>>(emptyMap())
 
     fun observeMergedDevices(cloudFlow: Flow<CloudSyncState>): Flow<Pair<CloudSyncState, List<GarageDevice>>> =
         combine(cloudFlow, discoveredLanFlow, manualSecretsFlow, lanStatusCache) { cloudState, lanMap, manualSecrets, lanStatuses ->
@@ -58,7 +64,11 @@ class GarageRepository(
             val merged = allIds.map { id ->
                 val cloud = cloudById[id]
                 val lan = lanMap[id]
-                val lanStatus = lanStatuses[id]
+                val cachedLan = lanStatuses[id]
+                val activeLanStatus = if (lan != null) cachedLan else null
+                val cloudUpdatedAt = cloud?.updatedAtSec
+                val useLanStatus = activeLanStatus != null &&
+                    (cloudUpdatedAt == null || activeLanStatus.fetchedAtEpochSec > cloudUpdatedAt)
                 val resolvedSecret = cloud?.localSecret?.takeIf { it.isNotBlank() }
                     ?: manualSecrets[id]?.takeIf { it.isNotBlank() }
                     ?: secretStore.getSecret(id)
@@ -66,17 +76,20 @@ class GarageRepository(
                 GarageDevice(
                     id = id,
                     name = cloud?.name?.takeIf { it.isNotBlank() } ?: "Garage $id",
-                    doorState = lanStatus?.let { DoorState.fromWire(it.doorState) }
+                    doorState = (if (useLanStatus) DoorState.fromWire(activeLanStatus!!.dto.doorState) else null)
                         ?: cloud?.doorState
                         ?: DoorState.UNKNOWN,
                     firmwareVersion = lan?.firmwareVersion ?: cloud?.firmwareVersion,
                     lanEndpoint = lan?.endpoint,
-                    ip = lan?.endpoint?.host ?: lanStatus?.ip?.takeIf { it.isNotBlank() } ?: cloud?.ip,
-                    rssi = lanStatus?.rssi ?: cloud?.rssi,
-                    updatedAtSec = cloud?.updatedAtSec,
+                    ip = lan?.endpoint?.host
+                        ?: (if (useLanStatus) activeLanStatus?.dto?.ip?.takeIf { it.isNotBlank() } else null)
+                        ?: cloud?.ip,
+                    rssi = (if (useLanStatus) activeLanStatus?.dto?.rssi else null) ?: cloud?.rssi,
+                    updatedAtSec = if (useLanStatus) activeLanStatus?.fetchedAtEpochSec else cloudUpdatedAt,
                     lastAckStatus = cloud?.lastAckStatus,
                     localSecret = resolvedSecret,
-                    sensorInverted = lanStatus?.sensorInverted ?: false
+                    sensorInverted = cachedLan?.dto?.sensorInverted ?: false,
+                    accessLevel = cloud?.accessLevel ?: DeviceAccessLevel.MANAGE_USERS
                 )
             }.sortedBy { it.name.lowercase() }
 
@@ -96,12 +109,18 @@ class GarageRepository(
             ?: return LocalCallResult.Unauthorized("Missing localSecret")
         val result = localApi.getStatus(endpoint, secret)
         if (result is LocalCallResult.Success) {
-            lanStatusCache.update { it + (device.id to result.value) }
+            lanStatusCache.update {
+                it + (device.id to CachedLanStatus(dto = result.value, fetchedAtEpochSec = clockEpochSec()))
+            }
         }
         return result
     }
 
     suspend fun toggleDoor(device: GarageDevice, allowCloudFallback: Boolean = true): ToggleOutcome {
+        if (allowCloudFallback && !device.accessLevel.canToggle) {
+            return ToggleOutcome.Error("No permission to toggle this door")
+        }
+
         val endpoint = device.lanEndpoint
         val secret = device.localSecret
 

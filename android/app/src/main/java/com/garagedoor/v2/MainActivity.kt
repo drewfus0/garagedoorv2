@@ -5,20 +5,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.garagedoor.v2.data.CloudSyncState
+import com.garagedoor.v2.data.SelfAccessState
 import com.garagedoor.v2.ui.AllowlistScreen
 import com.garagedoor.v2.ui.AuthScreen
 import com.garagedoor.v2.ui.DashboardScreen
 import com.garagedoor.v2.ui.DeviceConfigScreen
 import com.garagedoor.v2.ui.GarageViewModel
+import com.garagedoor.v2.ui.UserManagementScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,12 +87,47 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
             )
         }
 
-        state.user != null && state.cloudState is CloudSyncState.PermissionDenied -> {
+        state.user != null && state.selfAccess is SelfAccessState.Loading -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        }
+
+        state.user != null && state.selfAccess is SelfAccessState.NotAllowlisted -> {
+            val notAllowed = state.selfAccess as SelfAccessState.NotAllowlisted
             AllowlistScreen(
                 uid = state.user!!.uid,
                 email = state.user!!.email,
+                defaultDisplayName = state.user!!.displayName,
+                deviceDirectory = state.deviceDirectory,
+                pendingRequest = notAllowed.pendingRequest ?: state.ownPendingRequest,
+                isBusy = state.isUserActionBusy,
+                statusMessage = state.statusMessage,
+                onDismissStatus = vm::clearStatusMessage,
+                onSubmitRequest = vm::submitAccessRequest,
+                onCancelRequest = vm::cancelAccessRequest,
                 onRetry = vm::retryAllowlistCheck,
                 onSignOut = vm::signOut
+            )
+        }
+
+        state.showUserManagement && state.selfAccess is SelfAccessState.Allowed -> {
+            val allowed = state.selfAccess as SelfAccessState.Allowed
+            UserManagementScreen(
+                actor = allowed.access,
+                devices = state.devices,
+                requests = state.accessRequests,
+                users = state.allUsers,
+                isBusy = state.isUserActionBusy,
+                statusMessage = state.statusMessage,
+                onDismissStatus = vm::clearStatusMessage,
+                onBack = vm::closeUserManagement,
+                onApproveRequest = vm::approveAccessRequest,
+                onDenyRequest = vm::denyAccessRequest,
+                onUpsertUserByUid = vm::upsertUserByUid,
+                onUpdateUserRole = vm::updateUserRole,
+                onUpdateUserDeviceLevel = vm::updateUserDeviceLevel,
+                onRemoveUser = vm::removeUser
             )
         }
 
@@ -96,6 +137,9 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 onToggle = vm::toggleDevice,
                 onCloudAction = vm::requestCloudAction,
                 onOpenConfig = vm::openDeviceConfig,
+                onOpenUsers = vm::openUserManagement,
+                onRequestDoorAccess = vm::submitAccessRequest,
+                onCancelOwnRequest = vm::cancelAccessRequest,
                 onSignOut = {
                     if (state.offlineLanMode) vm.exitOfflineLanMode() else vm.signOut()
                 },

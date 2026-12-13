@@ -19,11 +19,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private class FakeLocalApi(
-    var toggleResult: LocalCallResult<ToggleResponseDto> = LocalCallResult.Success(ToggleResponseDto("triggered", 500))
+    var toggleResult: LocalCallResult<ToggleResponseDto> = LocalCallResult.Success(ToggleResponseDto("triggered", 500)),
+    var statusResult: LocalCallResult<LocalStatusDto> = LocalCallResult.Success(LocalStatusDto())
 ) : LocalGarageApi {
     var toggleCalls = 0
     override suspend fun getInfo(endpoint: LanEndpoint) = LocalCallResult.Error("unused")
-    override suspend fun getStatus(endpoint: LanEndpoint, secret: String) = LocalCallResult.Success(LocalStatusDto())
+    override suspend fun getStatus(endpoint: LanEndpoint, secret: String) = statusResult
     override suspend fun toggle(endpoint: LanEndpoint, secret: String): LocalCallResult<ToggleResponseDto> {
         toggleCalls++
         return toggleResult
@@ -45,11 +46,50 @@ private class FakeCloudApi(
     var sendResult: Result<String> = Result.success("cmd-1")
 ) : CloudGarageApi {
     var sendCalls = 0
+    override fun observeSelfAccess(): Flow<SelfAccessState> = flowOf(SelfAccessState.NotAllowlisted())
+    override fun observeSelfAccessRequest(): Flow<AccessRequestRecord?> = flowOf(null)
+    override fun observeDeviceDirectory(): Flow<List<DeviceDirectoryEntry>> = flowOf(emptyList())
+    override fun observeDevicesForAccess(access: UserAccessRecord): Flow<CloudSyncState> = flowOf(CloudSyncState.Idle)
     override fun observeDevices(): Flow<CloudSyncState> = flowOf(CloudSyncState.Idle)
+    override fun observeAllUsers(): Flow<List<UserAccessRecord>> = flowOf(emptyList())
+    override fun observeAccessRequests(): Flow<List<AccessRequestRecord>> = flowOf(emptyList())
+    override suspend fun syncDeviceDirectory(
+        devices: List<DeviceDirectoryEntry>,
+        existing: List<DeviceDirectoryEntry>
+    ) = Result.success(Unit)
     override suspend fun sendCommand(deviceId: String, action: DeviceAction): Result<String> {
         sendCalls++
         return sendResult
     }
+    override suspend fun submitAccessRequest(
+        displayName: String,
+        note: String,
+        requestedDeviceId: String?,
+        requestedLevel: DeviceAccessLevel?
+    ) = Result.success(Unit)
+    override suspend fun cancelAccessRequest() = Result.success(Unit)
+    override suspend fun denyAccessRequest(uid: String) = Result.success(Unit)
+    override suspend fun approveAccessRequest(
+        req: AccessRequestRecord,
+        role: UserRole,
+        deviceGrants: Map<String, DeviceAccessLevel>,
+        existingUser: UserAccessRecord?
+    ) = Result.success(Unit)
+    override suspend fun upsertUserByUid(
+        targetUid: String,
+        email: String,
+        displayName: String,
+        role: UserRole,
+        deviceGrants: Map<String, DeviceAccessLevel>,
+        existingUser: UserAccessRecord?
+    ) = Result.success(Unit)
+    override suspend fun updateUserRole(targetUid: String, newRole: UserRole) = Result.success(Unit)
+    override suspend fun updateUserDeviceLevel(
+        targetUid: String,
+        deviceId: String,
+        level: DeviceAccessLevel
+    ) = Result.success(Unit)
+    override suspend fun removeUser(targetUid: String) = Result.success(Unit)
 }
 
 class GarageRepositoryTest {
@@ -135,5 +175,163 @@ class GarageRepositoryTest {
         assertTrue(devices[0].canUseLan)
         assertEquals("Main Garage", devices[0].name)
         assertEquals("b".repeat(64), secretStore.getSecret("8f55fa"))
+    }
+
+    @Test
+    fun newerCloudDoorStateOverridesOlderLanStatusCache() = runTest {
+        val local = FakeLocalApi(
+            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "closed", rssi = -60))
+        )
+        val lanFlow = MutableStateFlow(
+            mapOf(
+                "8f55fa" to DiscoveredLanDevice(
+                    deviceId = "8f55fa",
+                    serviceName = "garage-8f55fa",
+                    endpoint = LanEndpoint("192.168.1.120", 80),
+                    firmwareVersion = "2.0.0-alpha.7"
+                )
+            )
+        )
+        val cloudFlow = MutableStateFlow<CloudSyncState>(
+            CloudSyncState.Connected(
+                listOf(
+                    CloudDeviceSnapshot(
+                        id = "8f55fa",
+                        name = "Main Garage",
+                        doorState = DoorState.CLOSED,
+                        updatedAtSec = 900L,
+                        localSecret = "a".repeat(64)
+                    )
+                )
+            )
+        )
+        val repo = GarageRepository(local, FakeCloudApi(), lanFlow, InMemorySecretStore(), clockEpochSec = { 1000L })
+
+        repo.refreshLanStatus(testDevice)
+
+        cloudFlow.value = CloudSyncState.Connected(
+            listOf(
+                CloudDeviceSnapshot(
+                    id = "8f55fa",
+                    name = "Main Garage",
+                    doorState = DoorState.OPEN,
+                    updatedAtSec = 1005L,
+                    rssi = -70,
+                    localSecret = "a".repeat(64)
+                )
+            )
+        )
+
+        val (_, devices) = repo.observeMergedDevices(cloudFlow).first()
+        assertEquals(DoorState.OPEN, devices[0].doorState)
+        assertEquals(-70, devices[0].rssi)
+        assertEquals(1005L, devices[0].updatedAtSec)
+    }
+
+    @Test
+    fun staleLanStatusIgnoredWhenDeviceLeavesLan() = runTest {
+        val local = FakeLocalApi(
+            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "closed", rssi = -60))
+        )
+        val lanFlow = MutableStateFlow(
+            mapOf(
+                "8f55fa" to DiscoveredLanDevice(
+                    deviceId = "8f55fa",
+                    serviceName = "garage-8f55fa",
+                    endpoint = LanEndpoint("192.168.1.120", 80),
+                    firmwareVersion = "2.0.0-alpha.7"
+                )
+            )
+        )
+        val cloudFlow = MutableStateFlow<CloudSyncState>(
+            CloudSyncState.Connected(
+                listOf(
+                    CloudDeviceSnapshot(
+                        id = "8f55fa",
+                        name = "Main Garage",
+                        doorState = DoorState.OPEN,
+                        updatedAtSec = 900L,
+                        localSecret = "a".repeat(64)
+                    )
+                )
+            )
+        )
+        val repo = GarageRepository(local, FakeCloudApi(), lanFlow, InMemorySecretStore(), clockEpochSec = { 1000L })
+
+        repo.refreshLanStatus(testDevice)
+        lanFlow.value = emptyMap()
+
+        val (_, devices) = repo.observeMergedDevices(cloudFlow).first()
+        assertEquals(DoorState.OPEN, devices[0].doorState)
+    }
+
+    @Test
+    fun freshLanStatusOverridesOlderCloudStateWhileOnLan() = runTest {
+        val local = FakeLocalApi(
+            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "open", rssi = -55))
+        )
+        val lanFlow = MutableStateFlow(
+            mapOf(
+                "8f55fa" to DiscoveredLanDevice(
+                    deviceId = "8f55fa",
+                    serviceName = "garage-8f55fa",
+                    endpoint = LanEndpoint("192.168.1.120", 80),
+                    firmwareVersion = "2.0.0-alpha.7"
+                )
+            )
+        )
+        val cloudFlow = MutableStateFlow<CloudSyncState>(
+            CloudSyncState.Connected(
+                listOf(
+                    CloudDeviceSnapshot(
+                        id = "8f55fa",
+                        name = "Main Garage",
+                        doorState = DoorState.CLOSED,
+                        updatedAtSec = 900L,
+                        localSecret = "a".repeat(64)
+                    )
+                )
+            )
+        )
+        val repo = GarageRepository(local, FakeCloudApi(), lanFlow, InMemorySecretStore(), clockEpochSec = { 1000L })
+
+        repo.refreshLanStatus(testDevice)
+
+        val (_, devices) = repo.observeMergedDevices(cloudFlow).first()
+        assertEquals(DoorState.OPEN, devices[0].doorState)
+        assertEquals(-55, devices[0].rssi)
+        assertEquals(1000L, devices[0].updatedAtSec)
+    }
+
+    @Test
+    fun hierarchicalAccessLevelsPropagateAndBlockNoneToggle() = runTest {
+        val local = FakeLocalApi()
+        val cloud = FakeCloudApi()
+        assertTrue(DeviceAccessLevel.MANAGE_USERS.canOtaReboot)
+        assertTrue(DeviceAccessLevel.MANAGE_USERS.canToggle)
+        assertTrue(DeviceAccessLevel.OTA_REBOOT.canToggle)
+        assertEquals(false, DeviceAccessLevel.OTA_REBOOT.canManageUsers)
+        assertEquals(false, DeviceAccessLevel.TOGGLE.canOtaReboot)
+
+        val cloudFlow = flowOf(
+            CloudSyncState.Connected(
+                listOf(
+                    CloudDeviceSnapshot(
+                        id = "8f55fa",
+                        name = "Main Garage",
+                        doorState = DoorState.CLOSED,
+                        accessLevel = DeviceAccessLevel.NONE
+                    )
+                )
+            )
+        )
+        val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
+        val (_, devices) = repo.observeMergedDevices(cloudFlow).first()
+        assertEquals(DeviceAccessLevel.NONE, devices[0].accessLevel)
+
+        val outcome = repo.toggleDoor(devices[0], allowCloudFallback = true)
+        assertTrue(outcome is ToggleOutcome.Error)
+        assertEquals(0, local.toggleCalls)
+        assertEquals(0, cloud.sendCalls)
     }
 }

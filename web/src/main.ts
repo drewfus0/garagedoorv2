@@ -3,9 +3,45 @@ import "./styles.css";
 import type { User } from "firebase/auth";
 import type { Unsubscribe } from "firebase/database";
 import { formatAuthError, loginWithEmail, loginWithGoogle, logout, subscribeAuth } from "./auth";
-import { sendDeviceCommand, subscribeDevices, type DeviceAction, type DeviceRecord } from "./devices";
+import {
+  sendDeviceCommand,
+  subscribeDevicesForAccess,
+  type DeviceAction,
+  type DeviceRecord,
+} from "./devices";
 import { projectId } from "./firebase";
-import { openConfirmDialog, renderDevices } from "./ui";
+import {
+  openConfirmDialog,
+  readDeviceLevelSelects,
+  renderDeviceLevelSelects,
+  renderDevices,
+  renderUsersView,
+} from "./ui";
+import {
+  approveAccessRequest,
+  cancelAccessRequest,
+  canManageUsersLevel,
+  denyAccessRequest,
+  DEVICE_ACCESS_LEVELS,
+  getManagedDeviceIds,
+  removeUser,
+  submitAccessRequest,
+  subscribeAccessRequests,
+  subscribeAllUsers,
+  subscribeDeviceDirectory,
+  subscribeSelfAccess,
+  subscribeSelfAccessRequest,
+  syncDeviceDirectory,
+  updateUserDeviceLevel,
+  updateUserRole,
+  upsertUserByUid,
+  type AccessRequestRecord,
+  type CurrentUserAccess,
+  type DeviceAccessLevel,
+  type DeviceDirectoryEntry,
+  type UserAccessRecord,
+  type UserRole,
+} from "./users";
 
 const COOLDOWN_MS = 600;
 
@@ -22,10 +58,16 @@ const userBar = requireEl<HTMLDivElement>("user-bar");
 const userEmailEl = requireEl<HTMLSpanElement>("user-email");
 const btnSignOut = requireEl<HTMLButtonElement>("btn-sign-out");
 
+const mainNav = requireEl<HTMLElement>("main-nav");
+const navDoors = requireEl<HTMLButtonElement>("nav-doors");
+const navUsers = requireEl<HTMLButtonElement>("nav-users");
+const pendingRequestsBadge = requireEl<HTMLSpanElement>("pending-requests-badge");
+
 const viewLoading = requireEl<HTMLElement>("view-loading");
 const viewAuth = requireEl<HTMLElement>("view-auth");
 const viewNotAllowlisted = requireEl<HTMLElement>("view-not-allowlisted");
 const viewDashboard = requireEl<HTMLElement>("view-dashboard");
+const viewUsers = requireEl<HTMLElement>("view-users");
 
 const btnGoogleSignIn = requireEl<HTMLButtonElement>("btn-google-signin");
 const loginForm = requireEl<HTMLFormElement>("login-form");
@@ -35,13 +77,52 @@ const btnTogglePassword = requireEl<HTMLButtonElement>("btn-toggle-password");
 const btnEmailSignIn = requireEl<HTMLButtonElement>("btn-email-signin");
 const authErrorEl = requireEl<HTMLParagraphElement>("auth-error");
 
+const requestPendingBox = requireEl<HTMLDivElement>("request-pending-box");
+const requestPendingSummary = requireEl<HTMLParagraphElement>("request-pending-summary");
+const btnCancelRequest = requireEl<HTMLButtonElement>("btn-cancel-request");
+const requestAccessForm = requireEl<HTMLFormElement>("request-access-form");
+const reqDisplayNameInput = requireEl<HTMLInputElement>("req-display-name");
+const reqDeviceSelect = requireEl<HTMLSelectElement>("req-device");
+const reqLevelSelect = requireEl<HTMLSelectElement>("req-level");
+const reqNoteInput = requireEl<HTMLInputElement>("req-note");
+const requestErrorEl = requireEl<HTMLParagraphElement>("request-error");
+const btnSubmitRequest = requireEl<HTMLButtonElement>("btn-submit-request");
 const pendingUidEl = requireEl<HTMLElement>("pending-uid");
 const allowlistCliEl = requireEl<HTMLPreElement>("allowlist-cli");
 const btnCopyUid = requireEl<HTMLButtonElement>("btn-copy-uid");
 const btnRetryAccess = requireEl<HTMLButtonElement>("btn-retry-access");
 
+const btnRequestDoorAccess = requireEl<HTMLButtonElement>("btn-request-door-access");
+const dashboardPendingRequest = requireEl<HTMLDivElement>("dashboard-pending-request");
+const dashboardPendingSummary = requireEl<HTMLParagraphElement>("dashboard-pending-summary");
+const btnDashboardCancelRequest = requireEl<HTMLButtonElement>("btn-dashboard-cancel-request");
 const devicesGrid = requireEl<HTMLDivElement>("devices-grid");
 const devicesEmpty = requireEl<HTMLDivElement>("devices-empty");
+
+const requestDoorDialog = requireEl<HTMLDialogElement>("request-door-dialog");
+const memberRequestForm = requireEl<HTMLFormElement>("member-request-form");
+const memberReqDeviceSelect = requireEl<HTMLSelectElement>("member-req-device");
+const memberReqLevelSelect = requireEl<HTMLSelectElement>("member-req-level");
+const memberReqNoteInput = requireEl<HTMLInputElement>("member-req-note");
+const memberReqErrorEl = requireEl<HTMLParagraphElement>("member-req-error");
+const btnMemberReqCancel = requireEl<HTMLButtonElement>("btn-member-req-cancel");
+const btnMemberReqSubmit = requireEl<HTMLButtonElement>("btn-member-req-submit");
+
+const usersScopeHint = requireEl<HTMLParagraphElement>("users-scope-hint");
+const requestsList = requireEl<HTMLDivElement>("requests-list");
+const requestsEmpty = requireEl<HTMLDivElement>("requests-empty");
+const addUserForm = requireEl<HTMLFormElement>("add-user-form");
+const addUserUidInput = requireEl<HTMLInputElement>("add-user-uid");
+const addUserNameInput = requireEl<HTMLInputElement>("add-user-name");
+const addUserEmailInput = requireEl<HTMLInputElement>("add-user-email");
+const addUserAdminRow = requireEl<HTMLDivElement>("add-user-admin-row");
+const addUserIsAdminCheckbox = requireEl<HTMLInputElement>("add-user-is-admin");
+const addUserDevicesFieldset = requireEl<HTMLFieldSetElement>("add-user-devices-fieldset");
+const addUserDevicesList = requireEl<HTMLDivElement>("add-user-devices-list");
+const addUserErrorEl = requireEl<HTMLParagraphElement>("add-user-error");
+const btnAddUser = requireEl<HTMLButtonElement>("btn-add-user");
+const usersList = requireEl<HTMLDivElement>("users-list");
+const usersEmpty = requireEl<HTMLDivElement>("users-empty");
 
 const confirmDialog = requireEl<HTMLDialogElement>("confirm-dialog");
 const confirmTitle = requireEl<HTMLElement>("confirm-title");
@@ -49,16 +130,39 @@ const confirmMessage = requireEl<HTMLElement>("confirm-message");
 const confirmSubmitBtn = requireEl<HTMLButtonElement>("confirm-submit-btn");
 
 let currentUser: User | null = null;
+let currentAccess: CurrentUserAccess | null = null;
+let activeTab: "dashboard" | "users" = "dashboard";
+
+let selfAccessUnsub: Unsubscribe | null = null;
+let selfRequestUnsub: Unsubscribe | null = null;
+let directoryUnsub: Unsubscribe | null = null;
 let devicesUnsub: Unsubscribe | null = null;
+let usersUnsub: Unsubscribe | null = null;
+let requestsUnsub: Unsubscribe | null = null;
+
+let latestDirectory: DeviceDirectoryEntry[] = [];
+let latestSelfRequest: AccessRequestRecord | null = null;
 let latestDevices: DeviceRecord[] = [];
+let latestUsers: UserAccessRecord[] = [];
+let latestRequests: AccessRequestRecord[] = [];
+let addUserControls = new Map<string, HTMLSelectElement>();
+
 const cooldownUntilByDevice = new Map<string, number>();
 let statusTimer: number | undefined;
 
-function showView(active: "loading" | "auth" | "not-allowlisted" | "dashboard"): void {
+type ViewName = "loading" | "auth" | "not-allowlisted" | "dashboard" | "users";
+
+function showView(active: ViewName): void {
   viewLoading.hidden = active !== "loading";
   viewAuth.hidden = active !== "auth";
   viewNotAllowlisted.hidden = active !== "not-allowlisted";
   viewDashboard.hidden = active !== "dashboard";
+  viewUsers.hidden = active !== "users";
+
+  const showNav = active === "dashboard" || active === "users";
+  mainNav.hidden = !showNav;
+  navDoors.setAttribute("aria-current", active === "dashboard" ? "page" : "false");
+  navUsers.setAttribute("aria-current", active === "users" ? "page" : "false");
 }
 
 function showStatus(message: string, durationMs = 3000): void {
@@ -82,12 +186,125 @@ function showAuthError(msg: string): void {
   authErrorEl.hidden = false;
 }
 
+function clearInlineError(el: HTMLElement): void {
+  el.textContent = "";
+  el.hidden = true;
+}
+
+function showInlineError(el: HTMLElement, msg: string): void {
+  el.textContent = msg;
+  el.hidden = false;
+}
+
+function detachSelfAccessListener(): void {
+  if (selfAccessUnsub) {
+    selfAccessUnsub();
+    selfAccessUnsub = null;
+  }
+}
+
+function detachSelfRequestListener(): void {
+  if (selfRequestUnsub) {
+    selfRequestUnsub();
+    selfRequestUnsub = null;
+  }
+  latestSelfRequest = null;
+  dashboardPendingRequest.hidden = true;
+}
+
+function detachDirectoryListener(): void {
+  if (directoryUnsub) {
+    directoryUnsub();
+    directoryUnsub = null;
+  }
+  latestDirectory = [];
+}
+
+function populateDeviceDirectorySelect(selectEl: HTMLSelectElement, includeAnyOption: boolean): void {
+  const prev = selectEl.value;
+  selectEl.replaceChildren();
+  if (includeAnyOption || latestDirectory.length === 0) {
+    const anyOpt = document.createElement("option");
+    anyOpt.value = "";
+    anyOpt.textContent =
+      latestDirectory.length === 0 ? "Any door (none listed yet)" : "Any door / Let admin choose";
+    selectEl.append(anyOpt);
+  }
+  for (const entry of latestDirectory) {
+    const opt = document.createElement("option");
+    opt.value = entry.id;
+    opt.textContent = `${entry.name} (${entry.id})`;
+    selectEl.append(opt);
+  }
+  if (prev && Array.from(selectEl.options).some((o) => o.value === prev)) {
+    selectEl.value = prev;
+  }
+}
+
+function describeRequestTarget(req: AccessRequestRecord): string {
+  const devName = req.requestedDeviceId
+    ? latestDirectory.find((d) => d.id === req.requestedDeviceId)?.name || req.requestedDeviceId
+    : "Any door";
+  const lvlLabel =
+    DEVICE_ACCESS_LEVELS.find((o) => o.value === req.requestedLevel)?.label || "Toggle door";
+  return `${devName} (${lvlLabel})`;
+}
+
+function renderSelfRequestBanners(): void {
+  const req = latestSelfRequest;
+  if (req) {
+    const target = describeRequestTarget(req);
+    const when = req.requestedAtMs ? ` • ${new Date(req.requestedAtMs).toLocaleString()}` : "";
+    requestPendingBox.hidden = false;
+    requestAccessForm.hidden = true;
+    requestPendingSummary.textContent = `Requested ${target} as "${req.displayName || req.email}"${when}.`;
+
+    const showOnDashboard = Boolean(currentAccess && !currentAccess.isAdmin);
+    dashboardPendingRequest.hidden = !showOnDashboard;
+    dashboardPendingSummary.textContent = `Requested ${target}${req.note ? ` — "${req.note}"` : ""}.`;
+  } else {
+    requestPendingBox.hidden = true;
+    requestAccessForm.hidden = false;
+    dashboardPendingRequest.hidden = true;
+  }
+}
+
 function detachDevicesListener(): void {
   if (devicesUnsub) {
     devicesUnsub();
     devicesUnsub = null;
   }
   latestDevices = [];
+}
+
+function detachManagementListeners(): void {
+  if (usersUnsub) {
+    usersUnsub();
+    usersUnsub = null;
+  }
+  if (requestsUnsub) {
+    requestsUnsub();
+    requestsUnsub = null;
+  }
+  latestUsers = [];
+  latestRequests = [];
+  pendingRequestsBadge.hidden = true;
+  navUsers.hidden = true;
+}
+
+function detachAllUserDataListeners(): void {
+  detachSelfRequestListener();
+  detachDirectoryListener();
+  detachDevicesListener();
+  detachManagementListeners();
+  btnRequestDoorAccess.hidden = true;
+  currentAccess = null;
+}
+
+function canManageAnyUsers(access: CurrentUserAccess | null): boolean {
+  if (!access) return false;
+  if (access.isAdmin) return true;
+  return Object.values(access.devices).some((lvl) => canManageUsersLevel(lvl));
 }
 
 function rerenderDevices(): void {
@@ -117,6 +334,121 @@ function rerenderDevices(): void {
   });
 }
 
+function refreshAddUserFormOptions(): void {
+  if (!currentAccess) return;
+  addUserAdminRow.hidden = !currentAccess.isAdmin;
+  if (!currentAccess.isAdmin) {
+    addUserIsAdminCheckbox.checked = false;
+  }
+  addUserDevicesFieldset.hidden = addUserIsAdminCheckbox.checked;
+
+  const labels = new Map<string, string>();
+  const allIds: string[] = [];
+  for (const d of latestDevices) {
+    labels.set(d.id, d.meta?.name || `Garage ${d.id}`);
+    allIds.push(d.id);
+  }
+  const managedIds = getManagedDeviceIds(currentAccess, allIds);
+  const defaults: Record<string, DeviceAccessLevel> = {};
+  for (const id of managedIds) {
+    defaults[id] = "toggle";
+  }
+  addUserControls = renderDeviceLevelSelects(
+    addUserDevicesList,
+    "add-user-lvl",
+    labels,
+    managedIds,
+    defaults
+  );
+}
+
+function rerenderUsersView(): void {
+  if (!currentAccess) return;
+  const actor = currentAccess;
+
+  usersScopeHint.textContent = actor.isAdmin
+    ? "Global Admin: manage all users, global roles, and per-device permissions."
+    : "Device Manager: manage non-admin members for the door(s) you manage.";
+
+  const count = latestRequests.length;
+  pendingRequestsBadge.textContent = String(count);
+  pendingRequestsBadge.hidden = count === 0;
+
+  renderUsersView(
+    requestsList,
+    requestsEmpty,
+    usersList,
+    usersEmpty,
+    actor,
+    latestDevices,
+    latestRequests,
+    latestUsers,
+    {
+      onApproveRequest: async (req, role, grants, existingUser) => {
+        try {
+          await approveAccessRequest(actor.uid, req, role, grants, existingUser);
+          showStatus(`Approved ${req.displayName || req.email || req.uid}.`);
+        } catch (err) {
+          showStatus(`Approval failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+      onDenyRequest: async (req) => {
+        const confirmed = await openConfirmDialog(confirmDialog, confirmTitle, confirmMessage, confirmSubmitBtn, {
+          title: "Deny access request?",
+          message: `Remove the pending request from ${req.displayName || req.email || req.uid}?`,
+          confirmLabel: "Deny Request",
+        });
+        if (!confirmed) return;
+        try {
+          await denyAccessRequest(req.uid);
+          showStatus("Access request denied.");
+        } catch (err) {
+          showStatus(`Failed to deny request: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+      onChangeRole: async (user, newRole) => {
+        if (newRole === "member") {
+          const confirmed = await openConfirmDialog(confirmDialog, confirmTitle, confirmMessage, confirmSubmitBtn, {
+            title: `Demote ${user.displayName || user.email || user.uid}?`,
+            message: "This user will lose Global Admin privileges and only retain any per-device permissions assigned to them.",
+            confirmLabel: "Demote to Member",
+          });
+          if (!confirmed) return;
+        }
+        try {
+          await updateUserRole(user.uid, newRole);
+          showStatus(`Updated role to ${newRole}.`);
+        } catch (err) {
+          showStatus(`Role update failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+      onChangeDeviceLevel: async (user, deviceId, level) => {
+        try {
+          await updateUserDeviceLevel(user.uid, deviceId, level);
+          showStatus(`Updated access level for ${user.displayName || user.email || user.uid}.`);
+        } catch (err) {
+          showStatus(`Permission update failed: ${err instanceof Error ? err.message : String(err)}`);
+          rerenderUsersView();
+        }
+      },
+      onRemoveUser: async (user) => {
+        const confirmed = await openConfirmDialog(confirmDialog, confirmTitle, confirmMessage, confirmSubmitBtn, {
+          title: `Remove ${user.displayName || user.email || user.uid}?`,
+          message: "This revokes all Firebase access for this account immediately.",
+          confirmLabel: "Remove User",
+        });
+        if (!confirmed) return;
+        try {
+          await removeUser(user.uid);
+          showStatus("User removed.");
+        } catch (err) {
+          showStatus(`Remove failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    }
+  );
+}
+
 async function handleConfirmedAction(
   deviceId: string,
   deviceName: string,
@@ -143,28 +475,143 @@ async function handleConfirmedAction(
   }
 }
 
-function startDevicesSync(user: User): void {
+function enterNotAllowlistedState(user: User): void {
   detachDevicesListener();
-  showView("loading");
+  detachManagementListeners();
+  btnRequestDoorAccess.hidden = true;
+  activeTab = "dashboard";
 
-  devicesUnsub = subscribeDevices({
+  pendingUidEl.textContent = user.uid;
+  const bootstrapJson = JSON.stringify({
+    role: "admin",
+    email: user.email || "",
+    displayName: user.displayName || user.email || "Owner",
+  });
+  allowlistCliEl.textContent =
+    `npx -y firebase-tools@latest database:set /accessControl/users/${user.uid} --data '${bootstrapJson}' --project ${projectId} --force`;
+
+  if (!reqDisplayNameInput.value) {
+    reqDisplayNameInput.value = user.displayName || user.email || "";
+  }
+  populateDeviceDirectorySelect(reqDeviceSelect, true);
+  clearInlineError(requestErrorEl);
+  showView("not-allowlisted");
+  renderSelfRequestBanners();
+}
+
+function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
+  currentAccess = access;
+  btnRequestDoorAccess.hidden = access.isAdmin;
+
+  const canManage = canManageAnyUsers(access);
+  navUsers.hidden = !canManage;
+  if (!canManage && activeTab === "users") {
+    activeTab = "dashboard";
+  }
+
+  detachDevicesListener();
+  devicesUnsub = subscribeDevicesForAccess(access, {
     onData: (devices) => {
       latestDevices = devices;
-      showView("dashboard");
+      if (access.isAdmin) {
+        void syncDeviceDirectory(
+          devices.map((d) => ({ id: d.id, name: d.meta?.name || `Garage ${d.id}` })),
+          latestDirectory
+        ).catch(() => {});
+      }
+      showView(activeTab);
       rerenderDevices();
+      renderSelfRequestBanners();
+      if (canManage) {
+        refreshAddUserFormOptions();
+        rerenderUsersView();
+      }
     },
     onPermissionDenied: () => {
-      detachDevicesListener();
-      pendingUidEl.textContent = user.uid;
-      allowlistCliEl.textContent =
-        `npx -y firebase-tools@latest database:set /accessControl/users/${user.uid} --data 'true' --project ${projectId} --force`;
-      showView("not-allowlisted");
+      enterNotAllowlistedState(user);
     },
     onError: (msg) => {
       showStatus(msg, 8000);
     },
   });
+
+  detachManagementListeners();
+  if (canManage) {
+    navUsers.hidden = false;
+    usersUnsub = subscribeAllUsers({
+      onUsers: (users) => {
+        latestUsers = users;
+        rerenderUsersView();
+      },
+      onError: (msg) => showStatus(msg, 6000),
+    });
+    requestsUnsub = subscribeAccessRequests({
+      onRequests: (requests) => {
+        latestRequests = requests;
+        rerenderUsersView();
+      },
+      onError: (msg) => showStatus(msg, 6000),
+    });
+    refreshAddUserFormOptions();
+  }
+  renderSelfRequestBanners();
 }
+
+function startAccessSync(user: User): void {
+  detachSelfAccessListener();
+  detachAllUserDataListeners();
+  showView("loading");
+
+  directoryUnsub = subscribeDeviceDirectory({
+    onDirectory: (entries) => {
+      latestDirectory = entries;
+      populateDeviceDirectorySelect(reqDeviceSelect, true);
+      populateDeviceDirectorySelect(memberReqDeviceSelect, false);
+      renderSelfRequestBanners();
+    },
+    onError: () => {},
+  });
+
+  selfRequestUnsub = subscribeSelfAccessRequest(user.uid, {
+    onRequest: (req) => {
+      latestSelfRequest = req;
+      renderSelfRequestBanners();
+    },
+    onError: (msg) => {
+      showStatus(msg, 6000);
+    },
+  });
+
+  selfAccessUnsub = subscribeSelfAccess(user, {
+    onAccess: (access) => {
+      if (!access) {
+        currentAccess = null;
+        enterNotAllowlistedState(user);
+        return;
+      }
+      enterAuthorizedState(user, access);
+    },
+    onError: (msg) => {
+      showStatus(msg, 8000);
+      enterNotAllowlistedState(user);
+    },
+  });
+}
+
+// Primary navigation handlers
+navDoors.addEventListener("click", () => {
+  if (!currentAccess) return;
+  activeTab = "dashboard";
+  showView("dashboard");
+});
+
+navUsers.addEventListener("click", () => {
+  if (!currentAccess || !canManageAnyUsers(currentAccess)) return;
+  activeTab = "users";
+  showView("users");
+  refreshAddUserFormOptions();
+  rerenderUsersView();
+});
 
 // Accessible password visibility toggle
 btnTogglePassword.addEventListener("click", () => {
@@ -229,9 +676,110 @@ btnGoogleSignIn.addEventListener("click", async () => {
 });
 
 btnSignOut.addEventListener("click", async () => {
-  detachDevicesListener();
+  detachSelfAccessListener();
+  detachAllUserDataListeners();
   await logout();
   showStatus("Signed out.");
+});
+
+// Request access handlers
+reqDisplayNameInput.addEventListener("input", () => {
+  reqDisplayNameInput.removeAttribute("aria-invalid");
+  clearInlineError(requestErrorEl);
+});
+
+requestAccessForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentUser) return;
+  clearInlineError(requestErrorEl);
+
+  const name = reqDisplayNameInput.value.trim();
+  if (!name) {
+    reqDisplayNameInput.setAttribute("aria-invalid", "true");
+    showInlineError(requestErrorEl, "Please enter your name.");
+    reqDisplayNameInput.focus();
+    return;
+  }
+
+  btnSubmitRequest.disabled = true;
+  try {
+    const requestedDeviceId = reqDeviceSelect.value || undefined;
+    const requestedLevel = reqLevelSelect.value as Exclude<DeviceAccessLevel, "none">;
+    await submitAccessRequest(
+      currentUser.uid,
+      currentUser.email || "",
+      name,
+      reqNoteInput.value,
+      requestedDeviceId,
+      requestedLevel
+    );
+    showStatus("Access request sent.");
+  } catch (err) {
+    showInlineError(requestErrorEl, err instanceof Error ? err.message : "Failed to submit request.");
+  } finally {
+    btnSubmitRequest.disabled = false;
+  }
+});
+
+async function handleCancelOwnRequest(triggerBtn: HTMLButtonElement): Promise<void> {
+  if (!currentUser) return;
+  triggerBtn.disabled = true;
+  try {
+    await cancelAccessRequest(currentUser.uid);
+    showStatus("Access request cancelled.");
+  } catch (err) {
+    showStatus(`Failed to cancel request: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    triggerBtn.disabled = false;
+  }
+}
+
+btnCancelRequest.addEventListener("click", () => {
+  void handleCancelOwnRequest(btnCancelRequest);
+});
+
+btnDashboardCancelRequest.addEventListener("click", () => {
+  void handleCancelOwnRequest(btnDashboardCancelRequest);
+});
+
+btnRequestDoorAccess.addEventListener("click", () => {
+  populateDeviceDirectorySelect(memberReqDeviceSelect, false);
+  clearInlineError(memberReqErrorEl);
+  memberReqNoteInput.value = "";
+  requestDoorDialog.showModal();
+});
+
+btnMemberReqCancel.addEventListener("click", () => {
+  requestDoorDialog.close();
+});
+
+memberRequestForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentUser) return;
+  clearInlineError(memberReqErrorEl);
+
+  const requestedDeviceId = memberReqDeviceSelect.value || undefined;
+  const requestedLevel = memberReqLevelSelect.value as Exclude<DeviceAccessLevel, "none">;
+  const displayName =
+    currentAccess?.record.displayName || currentUser.displayName || currentUser.email || currentUser.uid;
+
+  btnMemberReqSubmit.disabled = true;
+  try {
+    await submitAccessRequest(
+      currentUser.uid,
+      currentUser.email || "",
+      displayName,
+      memberReqNoteInput.value,
+      requestedDeviceId,
+      requestedLevel
+    );
+    requestDoorDialog.close();
+    showStatus("Door access request sent.");
+  } catch (err) {
+    showInlineError(memberReqErrorEl, err instanceof Error ? err.message : "Failed to submit request.");
+  } finally {
+    btnMemberReqSubmit.disabled = false;
+  }
 });
 
 btnCopyUid.addEventListener("click", () => {
@@ -244,7 +792,65 @@ btnCopyUid.addEventListener("click", () => {
 
 btnRetryAccess.addEventListener("click", () => {
   if (currentUser) {
-    startDevicesSync(currentUser);
+    startAccessSync(currentUser);
+  }
+});
+
+// Add user by UID handlers
+addUserIsAdminCheckbox.addEventListener("change", () => {
+  addUserDevicesFieldset.hidden = addUserIsAdminCheckbox.checked;
+});
+
+addUserUidInput.addEventListener("input", () => {
+  addUserUidInput.removeAttribute("aria-invalid");
+  clearInlineError(addUserErrorEl);
+});
+
+addUserForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentAccess) return;
+  clearInlineError(addUserErrorEl);
+
+  const uid = addUserUidInput.value.trim();
+  if (!uid) {
+    addUserUidInput.setAttribute("aria-invalid", "true");
+    showInlineError(addUserErrorEl, "Firebase UID is required.");
+    addUserUidInput.focus();
+    return;
+  }
+  if (addUserEmailInput.value.trim() && !addUserEmailInput.checkValidity()) {
+    addUserEmailInput.setAttribute("aria-invalid", "true");
+    showInlineError(addUserErrorEl, "Please enter a valid email address.");
+    addUserEmailInput.focus();
+    return;
+  }
+
+  const role: UserRole =
+    currentAccess.isAdmin && addUserIsAdminCheckbox.checked ? "admin" : "member";
+  const grants = readDeviceLevelSelects(addUserControls);
+  const existing = latestUsers.find((u) => u.uid === uid) || null;
+
+  btnAddUser.disabled = true;
+  try {
+    await upsertUserByUid(
+      currentAccess.uid,
+      uid,
+      {
+        email: addUserEmailInput.value,
+        displayName: addUserNameInput.value,
+      },
+      role,
+      grants,
+      existing
+    );
+    addUserForm.reset();
+    addUserDevicesFieldset.hidden = false;
+    refreshAddUserFormOptions();
+    showStatus(`Saved access for ${uid}.`);
+  } catch (err) {
+    showInlineError(addUserErrorEl, err instanceof Error ? err.message : "Failed to save user.");
+  } finally {
+    btnAddUser.disabled = false;
   }
 });
 
@@ -260,8 +866,10 @@ subscribeAuth((user) => {
   clearAuthError();
 
   if (!user) {
-    detachDevicesListener();
+    detachSelfAccessListener();
+    detachAllUserDataListeners();
     userBar.hidden = true;
+    mainNav.hidden = true;
     userEmailEl.textContent = "";
     showView("auth");
     return;
@@ -269,5 +877,5 @@ subscribeAuth((user) => {
 
   userBar.hidden = false;
   userEmailEl.textContent = user.email || user.displayName || user.uid;
-  startDevicesSync(user);
+  startAccessSync(user);
 });

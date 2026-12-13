@@ -130,8 +130,8 @@ void loop() {
         gCloud.onDoorStateChanged();
     }
 
-    // 3. WiFi STA / AP fallback + mDNS.
-    gWifi.loop();
+    // 3. WiFi STA / AP fallback + mDNS (defer blocking rescue scans while relay is pulsing).
+    gWifi.loop(relay_controller_is_energized(&gRelay));
 
     // 4. Local HMAC-authenticated JSON REST API.
     gLocalApi.setFirebaseConnected(gCloud.isConnected());

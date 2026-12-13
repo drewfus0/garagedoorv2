@@ -335,6 +335,12 @@ void LocalApi::handleWifiScan() {
         return;
     }
 
+    relay_controller_tick(relay_, millis());
+    if (relay_controller_is_energized(relay_)) {
+        sendError(503, "relay_busy", "Cannot scan WiFi while relay pulse is active");
+        return;
+    }
+
     int n = WiFi.scanNetworks(/*async=*/false, /*show_hidden=*/false);
     JsonDocument doc;
     JsonArray arr = doc["networks"].to<JsonArray>();

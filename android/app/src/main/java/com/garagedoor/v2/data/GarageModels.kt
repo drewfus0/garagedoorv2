@@ -27,6 +27,67 @@ enum class ControlRoute {
     CLOUD_FIREBASE
 }
 
+enum class DeviceAccessLevel(val wireValue: String?, val label: String) {
+    NONE(null, "None"),
+    TOGGLE("toggle", "Toggle"),
+    OTA_REBOOT("ota_reboot", "OTA / Reboot"),
+    MANAGE_USERS("manage_users", "Manage Users");
+
+    val canView: Boolean get() = this != NONE
+    val canToggle: Boolean get() = ordinal >= TOGGLE.ordinal
+    val canOtaReboot: Boolean get() = ordinal >= OTA_REBOOT.ordinal
+    val canManageUsers: Boolean get() = this == MANAGE_USERS
+
+    companion object {
+        fun fromWire(value: String?): DeviceAccessLevel = when (value) {
+            "toggle" -> TOGGLE
+            "ota_reboot" -> OTA_REBOOT
+            "manage_users" -> MANAGE_USERS
+            else -> NONE
+        }
+    }
+}
+
+enum class UserRole(val wireValue: String) {
+    ADMIN("admin"),
+    MEMBER("member")
+}
+
+data class UserAccessRecord(
+    val uid: String,
+    val role: UserRole,
+    val email: String = "",
+    val displayName: String = "",
+    val addedAtMs: Long? = null,
+    val addedBy: String? = null,
+    val devices: Map<String, DeviceAccessLevel> = emptyMap()
+) {
+    val isAdmin: Boolean get() = role == UserRole.ADMIN
+    val canManageAnyUsers: Boolean get() = isAdmin || devices.values.any { it.canManageUsers }
+}
+
+data class DeviceDirectoryEntry(
+    val id: String,
+    val name: String
+)
+
+data class AccessRequestRecord(
+    val uid: String,
+    val email: String,
+    val displayName: String,
+    val requestedDeviceId: String? = null,
+    val requestedLevel: DeviceAccessLevel? = null,
+    val note: String? = null,
+    val requestedAtMs: Long? = null
+)
+
+sealed class SelfAccessState {
+    data object Loading : SelfAccessState()
+    data class NotAllowlisted(val pendingRequest: AccessRequestRecord? = null) : SelfAccessState()
+    data class Allowed(val access: UserAccessRecord) : SelfAccessState()
+    data class Error(val message: String) : SelfAccessState()
+}
+
 data class CloudDeviceSnapshot(
     val id: String,
     val name: String? = null,
@@ -37,7 +98,8 @@ data class CloudDeviceSnapshot(
     val rssi: Int? = null,
     val lastAckStatus: String? = null,
     val lastAckAtSec: Long? = null,
-    val localSecret: String? = null
+    val localSecret: String? = null,
+    val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
 )
 
 data class GarageDevice(
@@ -51,7 +113,8 @@ data class GarageDevice(
     val updatedAtSec: Long?,
     val lastAckStatus: String?,
     val localSecret: String?,
-    val sensorInverted: Boolean = false
+    val sensorInverted: Boolean = false,
+    val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
 ) {
     val canUseLan: Boolean get() = lanEndpoint != null && !localSecret.isNullOrBlank()
 

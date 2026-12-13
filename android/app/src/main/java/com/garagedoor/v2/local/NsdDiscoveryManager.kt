@@ -36,12 +36,14 @@ class NsdDiscoveryManager(context: Context) {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var isDiscovering = false
+    private var activeClients = 0
 
     private val _discovered = MutableStateFlow<Map<String, DiscoveredLanDevice>>(emptyMap())
     val discovered: StateFlow<Map<String, DiscoveredLanDevice>> = _discovered.asStateFlow()
 
     @Synchronized
     fun start() {
+        activeClients++
         if (isDiscovering) return
         try {
             multicastLock = wifiManager.createMulticastLock("garagedoor_mdns_lock").apply {
@@ -75,7 +77,9 @@ class NsdDiscoveryManager(context: Context) {
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "Start discovery failed: $errorCode")
-                stop()
+                synchronized(this@NsdDiscoveryManager) {
+                    stopDiscoveryInternal()
+                }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -89,12 +93,20 @@ class NsdDiscoveryManager(context: Context) {
             nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
             Log.w(TAG, "discoverServices threw: ${e.message}")
-            isDiscovering = false
+            stopDiscoveryInternal()
         }
     }
 
     @Synchronized
     fun stop() {
+        if (activeClients <= 0) return
+        activeClients--
+        if (activeClients == 0) {
+            stopDiscoveryInternal()
+        }
+    }
+
+    private fun stopDiscoveryInternal() {
         val listener = discoveryListener
         discoveryListener = null
         isDiscovering = false

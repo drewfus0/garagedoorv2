@@ -196,7 +196,7 @@ bool WifiService::tryApRescueScan(uint32_t nowMs) {
     return false;
 }
 
-void WifiService::loop() {
+void WifiService::loop(bool deferBlockingScans) {
     uint32_t nowMs = millis();
 
     if (reconnectRequested_ && (uint32_t)(nowMs - reconnectRequestedAtMs_) >= RECONNECT_DELAY_MS) {
@@ -247,7 +247,7 @@ void WifiService::loop() {
 
         case WifiModeState::AP_FALLBACK:
             dnsServer_.processNextRequest();
-            if ((uint32_t)(nowMs - lastRescueScanMs_) >= AP_RESCUE_SCAN_INTERVAL_MS) {
+            if (!deferBlockingScans && (uint32_t)(nowMs - lastRescueScanMs_) >= AP_RESCUE_SCAN_INTERVAL_MS) {
                 lastRescueScanMs_ = nowMs;
                 tryApRescueScan(nowMs);
             }

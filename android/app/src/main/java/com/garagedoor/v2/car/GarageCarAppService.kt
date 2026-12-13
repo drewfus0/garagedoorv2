@@ -25,6 +25,7 @@ import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.data.ToggleOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.flowOf
@@ -60,19 +61,25 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
 
     private var cloudState: CloudSyncState = CloudSyncState.Loading
     private var devices: List<GarageDevice> = emptyList()
+    private var observeJob: Job? = null
+    private var nsdAcquired = false
 
     init {
         lifecycle.addObserver(this)
     }
 
     override fun onStart(owner: LifecycleOwner) {
-        app.nsdDiscovery.start()
+        if (!nsdAcquired) {
+            app.nsdDiscovery.start()
+            nsdAcquired = true
+        }
         val cloudFlow = if (app.authRepository.currentUser != null) {
             app.firebaseDataSource.observeDevices()
         } else {
             flowOf(CloudSyncState.Idle)
         }
-        scope.launch {
+        observeJob?.cancel()
+        observeJob = scope.launch {
             app.garageRepository.observeMergedDevices(cloudFlow).collect { (state, list) ->
                 cloudState = state
                 devices = list
@@ -81,9 +88,23 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
         }
     }
 
+    override fun onStop(owner: LifecycleOwner) {
+        observeJob?.cancel()
+        observeJob = null
+        if (nsdAcquired) {
+            app.nsdDiscovery.stop()
+            nsdAcquired = false
+        }
+    }
+
     override fun onDestroy(owner: LifecycleOwner) {
+        observeJob?.cancel()
+        observeJob = null
         scope.cancel()
-        app.nsdDiscovery.stop()
+        if (nsdAcquired) {
+            app.nsdDiscovery.stop()
+            nsdAcquired = false
+        }
     }
 
     override fun onGetTemplate(): Template {
@@ -111,13 +132,14 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
                 DoorState.UNKNOWN -> "UNKNOWN"
             }
             val routeLabel = if (device.canUseLan) "LAN Direct" else "Cloud"
-            listBuilder.addItem(
-                Row.Builder()
-                    .setTitle(device.name)
-                    .addText("$stateLabel • $routeLabel")
-                    .setOnClickListener { triggerToggle(device) }
-                    .build()
-            )
+            val canToggle = device.accessLevel.canToggle || device.canUseLan
+            val rowBuilder = Row.Builder()
+                .setTitle(device.name)
+                .addText("$stateLabel • $routeLabel" + if (canToggle) "" else " • View only")
+            if (canToggle) {
+                rowBuilder.setOnClickListener { triggerToggle(device) }
+            }
+            listBuilder.addItem(rowBuilder.build())
         }
 
         return ListTemplate.Builder()

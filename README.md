@@ -5,7 +5,7 @@ Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Fireb
 ## Architecture Overview
 
 - **Firmware (`firmware/`)**: PlatformIO project targeting WeMos D1 Mini Pro (`d1_mini_pro`) with a `native` unit-test environment.
-  - Non-blocking 500 ms relay pulse + cooldown state machine (`GPIO5` / `D1`).
+  - Non-blocking 300 ms relay pulse + cooldown state machine (`GPIO5` / `D1`).
   - Debounced door reed sensor with configurable polarity (`GPIO4` / `D2`).
   - LittleFS JSON configuration store (`/config.json`).
   - Multi-SSID WiFi STA + unique-password Captive AP fallback + periodic STA recovery.
@@ -21,6 +21,7 @@ Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Fireb
 - [Hardware Specification & Bench Testing](docs/HARDWARE.md)
 - [API & Realtime Database Specification](docs/API_SPEC.md)
 - [Rebuild Blueprint](REBUILD_BLUEPRINT.md)
+- [Follow-Up Review Backlog](docs/FOLLOWUP_REVIEW.md)
 - [ESP8266 Bench & Firmware Workflow Skill](.agents/skills/esp8266-bench-workflow/SKILL.md)
 - [Cross-Stack Release & Verification Skill](.agents/skills/garage-release-checklist/SKILL.md)
 

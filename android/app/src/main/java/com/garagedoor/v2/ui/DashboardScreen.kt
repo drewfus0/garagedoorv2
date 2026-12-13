@@ -2,6 +2,8 @@ package com.garagedoor.v2.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,18 +13,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -39,22 +49,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.garagedoor.v2.data.DeviceAccessLevel
 import com.garagedoor.v2.data.DeviceAction
 import com.garagedoor.v2.data.DoorState
 import com.garagedoor.v2.data.GarageDevice
+import com.garagedoor.v2.data.SelfAccessState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     state: GarageUiState,
     onToggle: (GarageDevice) -> Unit,
     onCloudAction: (GarageDevice, DeviceAction) -> Unit,
     onOpenConfig: (String) -> Unit,
+    onOpenUsers: () -> Unit,
+    onRequestDoorAccess: (String, String, String?, DeviceAccessLevel?) -> Unit,
+    onCancelOwnRequest: () -> Unit,
     onSignOut: () -> Unit,
     onDismissStatus: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingConfirm by remember { mutableStateOf<Pair<GarageDevice, DeviceAction>?>(null) }
+    var showRequestDoorDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage
@@ -94,6 +110,86 @@ fun DashboardScreen(
         )
     }
 
+    val allowedAccess = (state.selfAccess as? SelfAccessState.Allowed)?.access
+    val canManageUsers = !state.offlineLanMode && allowedAccess?.canManageAnyUsers == true
+    val canRequestDoor = !state.offlineLanMode && allowedAccess != null && !allowedAccess.isAdmin
+
+    if (showRequestDoorDialog && allowedAccess != null) {
+        var selectedDeviceId by remember { mutableStateOf(state.deviceDirectory.firstOrNull()?.id) }
+        var selectedLevel by remember { mutableStateOf(DeviceAccessLevel.TOGGLE) }
+        var noteInput by remember { mutableStateOf("") }
+        val displayName = allowedAccess.displayName.ifBlank {
+            state.user?.displayName?.takeIf { it.isNotBlank() } ?: state.user?.email ?: allowedAccess.uid
+        }
+
+        AlertDialog(
+            onDismissRequest = { showRequestDoorDialog = false },
+            title = { Text("Request Door Access") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (state.deviceDirectory.isNotEmpty()) {
+                        Text("Garage Door", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            for (entry in state.deviceDirectory) {
+                                FilterChip(
+                                    selected = selectedDeviceId == entry.id,
+                                    onClick = { selectedDeviceId = entry.id },
+                                    label = { Text(entry.name) }
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            "No doors listed in directory yet; an admin can still assign your door.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text("Desired Access Level", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (level in listOf(
+                            DeviceAccessLevel.TOGGLE,
+                            DeviceAccessLevel.OTA_REBOOT,
+                            DeviceAccessLevel.MANAGE_USERS
+                        )) {
+                            FilterChip(
+                                selected = selectedLevel == level,
+                                onClick = { selectedLevel = level },
+                                label = { Text(level.label) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        label = { Text("Note for Admin (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showRequestDoorDialog = false
+                    onRequestDoorAccess(displayName, noteInput, selectedDeviceId, selectedLevel)
+                }) {
+                    Text("Send Request")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRequestDoorDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -101,6 +197,24 @@ fun DashboardScreen(
                     Text(if (state.offlineLanMode) "Garage Doors (LAN)" else "RainbowGarage v2")
                 },
                 actions = {
+                    if (canRequestDoor) {
+                        IconButton(onClick = { showRequestDoorDialog = true }) {
+                            Icon(Icons.Filled.Add, contentDescription = "Request Door Access")
+                        }
+                    }
+                    if (canManageUsers) {
+                        IconButton(onClick = onOpenUsers) {
+                            BadgedBox(
+                                badge = {
+                                    if (state.accessRequests.isNotEmpty()) {
+                                        Badge { Text("${state.accessRequests.size}") }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Filled.Group, contentDescription = "Manage Users")
+                            }
+                        }
+                    }
                     TextButton(onClick = onSignOut) {
                         Text(if (state.offlineLanMode) "Sign in" else "Sign out")
                     }
@@ -138,11 +252,49 @@ fun DashboardScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val ownReq = state.ownPendingRequest
+                if (canRequestDoor && ownReq != null) {
+                    item(key = "__pending_request__") {
+                        val targetName = ownReq.requestedDeviceId?.let { reqId ->
+                            state.deviceDirectory.firstOrNull { it.id == reqId }?.name ?: reqId
+                        } ?: "Any door"
+                        val lvl = (ownReq.requestedLevel ?: DeviceAccessLevel.TOGGLE).label
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Pending Door Request",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "$targetName ($lvl)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                TextButton(onClick = onCancelOwnRequest) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                    }
+                }
                 items(state.devices, key = { it.id }) { device ->
                     val coolingDown = (state.cooldownUntilByDevice[device.id] ?: 0L) > System.currentTimeMillis()
                     DeviceCard(
                         device = device,
                         coolingDown = coolingDown,
+                        offlineLanMode = state.offlineLanMode,
                         allowCloudActions = !state.offlineLanMode && state.user != null,
                         onToggle = { onToggle(device) },
                         onRequestOta = { pendingConfirm = device to DeviceAction.OTA_UPDATE },
@@ -159,12 +311,16 @@ fun DashboardScreen(
 private fun DeviceCard(
     device: GarageDevice,
     coolingDown: Boolean,
+    offlineLanMode: Boolean,
     allowCloudActions: Boolean,
     onToggle: () -> Unit,
     onRequestOta: () -> Unit,
     onRequestReboot: () -> Unit,
     onOpenConfig: () -> Unit
 ) {
+    val canToggle = offlineLanMode || device.accessLevel.canToggle
+    val canOtaReboot = offlineLanMode || device.accessLevel.canOtaReboot
+    val canConfigure = offlineLanMode || device.accessLevel.canOtaReboot
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
@@ -184,8 +340,10 @@ private fun DeviceCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onOpenConfig) {
-                    Icon(Icons.Filled.Settings, contentDescription = "Configure ${device.name}")
+                if (canConfigure) {
+                    IconButton(onClick = onOpenConfig) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Configure ${device.name}")
+                    }
                 }
             }
 
@@ -249,17 +407,19 @@ private fun DeviceCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Button(
-                onClick = onToggle,
-                enabled = !coolingDown && (device.canUseLan || allowCloudActions),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-            ) {
-                Text(if (coolingDown) "Cooling down…" else "Toggle Garage Door")
+            if (canToggle) {
+                Button(
+                    onClick = onToggle,
+                    enabled = !coolingDown && (device.canUseLan || allowCloudActions),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                ) {
+                    Text(if (coolingDown) "Cooling down…" else "Toggle Garage Door")
+                }
             }
 
-            if (device.canUseLan || allowCloudActions) {
+            if (canOtaReboot && (device.canUseLan || allowCloudActions)) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(

@@ -21,6 +21,14 @@
           <button id="btn-sign-out" type="button" class="btn btn-secondary btn-sm">Sign out</button>
         </div>
       </div>
+      <nav id="main-nav" class="main-nav" aria-label="Primary" hidden>
+        <div class="main-nav-inner">
+          <button id="nav-doors" type="button" class="nav-link" aria-current="page">Garage Doors</button>
+          <button id="nav-users" type="button" class="nav-link" hidden>
+            Users <span id="pending-requests-badge" class="badge" hidden>0</span>
+          </button>
+        </div>
+      </nav>
     </header>
 
     <main class="container">
@@ -92,36 +100,181 @@
 
       <!-- Not allowlisted onboarding view -->
       <section id="view-not-allowlisted" class="card" aria-labelledby="allowlist-heading" hidden>
-        <h2 id="allowlist-heading">Account not allowlisted yet</h2>
+        <h2 id="allowlist-heading">Account access required</h2>
         <p class="muted">
-          You are signed in, but this account is not yet listed in Firebase Realtime Database under
-          <code>/accessControl/users</code>.
+          You are signed in, but this account does not yet have permission to access any garage doors.
         </p>
+
+        <div id="request-pending-box" class="request-status-box" hidden>
+          <p class="request-status-title">Access request pending</p>
+          <p id="request-pending-summary" class="muted"></p>
+          <div class="row">
+            <button id="btn-cancel-request" type="button" class="btn btn-secondary btn-sm">Cancel Request</button>
+          </div>
+        </div>
+
+        <form id="request-access-form" aria-labelledby="request-form-heading" novalidate>
+          <h3 id="request-form-heading" class="subsection-title">Request Access from an Admin</h3>
+          <div class="field">
+            <label for="req-display-name">Your Name <span aria-hidden="true">*</span></label>
+            <input
+              id="req-display-name"
+              name="displayName"
+              type="text"
+              autocomplete="name"
+              maxlength="64"
+              required
+            />
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="req-device">Garage Door</label>
+              <select id="req-device" name="requestedDeviceId" class="level-select"></select>
+            </div>
+            <div class="field">
+              <label for="req-level">Desired Access Level</label>
+              <select id="req-level" name="requestedLevel" class="level-select">
+                <option value="toggle">Toggle door</option>
+                <option value="ota_reboot">OTA / Reboot (+ Toggle)</option>
+                <option value="manage_users">Manage users (+ OTA / Toggle)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="req-note">Note for Admin (optional)</label>
+            <input
+              id="req-note"
+              name="note"
+              type="text"
+              maxlength="200"
+              placeholder="e.g. Family phone, workshop door"
+            />
+          </div>
+          <p id="request-error" class="error-text" role="alert" hidden></p>
+          <button id="btn-submit-request" type="submit" class="btn btn-primary">Request Access</button>
+        </form>
 
         <div class="uid-box">
           <span class="uid-label">Your Firebase User UID</span>
           <code id="pending-uid" class="uid-value"></code>
           <div class="row">
             <button id="btn-copy-uid" type="button" class="btn btn-secondary btn-sm">Copy UID</button>
-            <button id="btn-retry-access" type="button" class="btn btn-primary btn-sm">Retry access</button>
+            <button id="btn-retry-access" type="button" class="btn btn-secondary btn-sm">Check Access</button>
           </div>
         </div>
 
-        <p class="hint">
-          Add <code>/accessControl/users/&lt;UID&gt;: true</code> in the Firebase Console, or run:
-        </p>
-        <pre id="allowlist-cli" class="cli-snippet"></pre>
+        <details class="owner-bootstrap">
+          <summary>First-time owner setup (Firebase CLI)</summary>
+          <p class="hint">
+            If you are setting up the very first Global Admin, run this command to grant yourself admin access:
+          </p>
+          <pre id="allowlist-cli" class="cli-snippet"></pre>
+        </details>
       </section>
 
       <!-- Main device dashboard -->
       <section id="view-dashboard" aria-labelledby="devices-heading" hidden>
-        <div class="section-header">
+        <div class="section-header section-header-row">
           <h2 id="devices-heading">Garage Doors</h2>
+          <button id="btn-request-door-access" type="button" class="btn btn-secondary btn-sm" hidden>
+            Request Door Access
+          </button>
+        </div>
+        <div id="dashboard-pending-request" class="request-status-box" hidden>
+          <div class="row" style="justify-content: space-between">
+            <div>
+              <p class="request-status-title">Pending door access request</p>
+              <p id="dashboard-pending-summary" class="muted" style="margin-block-end: 0"></p>
+            </div>
+            <button id="btn-dashboard-cancel-request" type="button" class="btn btn-secondary btn-sm">
+              Cancel
+            </button>
+          </div>
         </div>
         <div id="devices-grid" class="devices-grid"></div>
         <div id="devices-empty" class="card centered" hidden>
           <p class="muted">No devices registered under <code>/devices</code> yet.</p>
         </div>
+      </section>
+
+      <!-- Multi-user & permissions management view -->
+      <section id="view-users" aria-labelledby="users-heading" hidden>
+        <div class="section-header">
+          <h2 id="users-heading">User Management</h2>
+          <p id="users-scope-hint" class="muted"></p>
+        </div>
+
+        <section class="users-section" aria-labelledby="pending-requests-heading">
+          <h3 id="pending-requests-heading" class="subsection-title">Pending Access Requests</h3>
+          <div id="requests-list" class="stack-list"></div>
+          <div id="requests-empty" class="card centered">
+            <p class="muted">No pending access requests.</p>
+          </div>
+        </section>
+
+        <section class="users-section card" aria-labelledby="add-user-heading">
+          <h3 id="add-user-heading" class="subsection-title">Add or Grant User by UID</h3>
+          <form id="add-user-form" aria-labelledby="add-user-heading" novalidate>
+            <div class="form-grid">
+              <div class="field">
+                <label for="add-user-uid">Firebase UID <span aria-hidden="true">*</span></label>
+                <input
+                  id="add-user-uid"
+                  name="uid"
+                  type="text"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  required
+                />
+              </div>
+              <div class="field">
+                <label for="add-user-name">Display Name</label>
+                <input
+                  id="add-user-name"
+                  name="displayName"
+                  type="text"
+                  maxlength="64"
+                  placeholder="Optional"
+                />
+              </div>
+              <div class="field">
+                <label for="add-user-email">Email</label>
+                <input
+                  id="add-user-email"
+                  name="email"
+                  type="email"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  maxlength="128"
+                  placeholder="Optional"
+                />
+              </div>
+            </div>
+
+            <div id="add-user-admin-row" class="checkbox-row" hidden>
+              <input id="add-user-is-admin" type="checkbox" name="isAdmin" />
+              <label for="add-user-is-admin">Global Admin (full control over all doors &amp; users)</label>
+            </div>
+
+            <fieldset id="add-user-devices-fieldset" class="perm-fieldset">
+              <legend>Per-Device Permissions</legend>
+              <div id="add-user-devices-list" class="perm-device-grid"></div>
+            </fieldset>
+
+            <p id="add-user-error" class="error-text" role="alert" hidden></p>
+            <button id="btn-add-user" type="submit" class="btn btn-primary">Save User Access</button>
+          </form>
+        </section>
+
+        <section class="users-section" aria-labelledby="current-users-heading">
+          <h3 id="current-users-heading" class="subsection-title">Authorized Users</h3>
+          <div id="users-list" class="stack-list"></div>
+          <div id="users-empty" class="card centered" hidden>
+            <p class="muted">No users found.</p>
+          </div>
+        </section>
       </section>
     </main>
 
@@ -132,6 +285,34 @@
       <form method="dialog" class="dialog-actions">
         <button value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
         <button id="confirm-submit-btn" value="confirm" class="btn btn-primary">Confirm</button>
+      </form>
+    </dialog>
+
+    <!-- Native modal dialog for existing members requesting another door or higher level -->
+    <dialog id="request-door-dialog" aria-labelledby="request-door-title">
+      <h1 id="request-door-title" class="dialog-title">Request Door Access</h1>
+      <form id="member-request-form" novalidate>
+        <div class="field">
+          <label for="member-req-device">Garage Door</label>
+          <select id="member-req-device" name="requestedDeviceId" class="level-select"></select>
+        </div>
+        <div class="field">
+          <label for="member-req-level">Desired Access Level</label>
+          <select id="member-req-level" name="requestedLevel" class="level-select">
+            <option value="toggle">Toggle door</option>
+            <option value="ota_reboot">OTA / Reboot (+ Toggle)</option>
+            <option value="manage_users">Manage users (+ OTA / Toggle)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="member-req-note">Note for Admin (optional)</label>
+          <input id="member-req-note" name="note" type="text" maxlength="200" placeholder="Reason or door details" />
+        </div>
+        <p id="member-req-error" class="error-text" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="btn-member-req-cancel" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="btn-member-req-submit" type="submit" class="btn btn-primary">Send Request</button>
+        </div>
       </form>
     </dialog>
 

@@ -8,7 +8,7 @@
 | **PlatformIO Board** | `d1_mini_pro` (`espressif8266`, Arduino framework) |
 | **Flash Size & Layout** | 16 MB (`eagle.flash.16m14m.ld`, `dio` mode) |
 | **CPU / Flash Freq** | 80 MHz CPU / 40 MHz Flash |
-| **Serial / Upload** | Monitor `115200` baud, Upload `921600` baud, `nodemcu` reset method |
+| **Serial / Upload** | Monitor `115200` baud, Upload `460800` baud, `nodemcu` reset method |
 
 ## GPIO Pinout & Wiring
 

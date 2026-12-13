@@ -212,7 +212,7 @@ OtaResult OtaUpdater::checkAndUpdate() {
             uint32_t lastDataMs = millis();
             bool streamFailed = false;
 
-            // Buffer the 3 KB slice before committing to flash/SHA-256 so a partial
+            // Buffer the 2 KB slice before committing to flash/SHA-256 so a partial
             // network retry never corrupts flash or SHA-256 state.
             while (sliceRead < sliceLen) {
                 size_t avail = stream->available();

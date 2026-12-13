@@ -1,5 +1,6 @@
 import { onValue, ref, serverTimestamp, set, type Unsubscribe } from "firebase/database";
 import { db } from "./firebase";
+import { canOtaRebootLevel, type CurrentUserAccess, type DeviceAccessLevel } from "./users";
 
 export type DoorState = "open" | "closed" | "unknown";
 export type DeviceAction = "toggle" | "ota_update" | "reboot";
@@ -31,6 +32,7 @@ export interface DeviceRecord {
   state?: DeviceState;
   commandAck?: DeviceCommandAck;
   localSecret?: string;
+  accessLevel: DeviceAccessLevel;
 }
 
 export interface DevicesSubscriptionCallbacks {
@@ -39,36 +41,133 @@ export interface DevicesSubscriptionCallbacks {
   onError: (message: string) => void;
 }
 
-export function subscribeDevices(callbacks: DevicesSubscriptionCallbacks): Unsubscribe {
-  const devicesRef = ref(db, "/devices");
-  return onValue(
-    devicesRef,
-    (snapshot) => {
-      const raw = snapshot.val() as Record<string, Omit<DeviceRecord, "id">> | null;
-      if (!raw || typeof raw !== "object") {
-        callbacks.onData([]);
-        return;
+export function subscribeDevicesForAccess(
+  access: CurrentUserAccess,
+  callbacks: DevicesSubscriptionCallbacks
+): Unsubscribe {
+  if (access.isAdmin) {
+    const devicesRef = ref(db, "/devices");
+    return onValue(
+      devicesRef,
+      (snapshot) => {
+        const raw = snapshot.val() as Record<string, Omit<DeviceRecord, "id" | "accessLevel">> | null;
+        if (!raw || typeof raw !== "object") {
+          callbacks.onData([]);
+          return;
+        }
+        const list: DeviceRecord[] = Object.entries(raw)
+          .map(([id, value]) => ({
+            id,
+            meta: value?.meta,
+            state: value?.state,
+            commandAck: value?.commandAck,
+            localSecret: value?.localSecret,
+            accessLevel: "manage_users" as DeviceAccessLevel,
+          }))
+          .sort((a, b) => (a.meta?.name || a.id).localeCompare(b.meta?.name || b.id));
+        callbacks.onData(list);
+      },
+      (error) => {
+        const msg = error.message || "";
+        if (msg.toLowerCase().includes("permission_denied") || msg.toLowerCase().includes("permission denied")) {
+          callbacks.onPermissionDenied();
+        } else {
+          callbacks.onError(msg || "Failed to read devices from Firebase.");
+        }
       }
-      const list: DeviceRecord[] = Object.entries(raw)
-        .map(([id, value]) => ({
-          id,
-          meta: value?.meta,
-          state: value?.state,
-          commandAck: value?.commandAck,
-          localSecret: value?.localSecret,
-        }))
-        .sort((a, b) => (a.meta?.name || a.id).localeCompare(b.meta?.name || b.id));
-      callbacks.onData(list);
-    },
-    (error) => {
-      const msg = error.message || "";
-      if (msg.toLowerCase().includes("permission_denied") || msg.toLowerCase().includes("permission denied")) {
-        callbacks.onPermissionDenied();
-      } else {
-        callbacks.onError(msg || "Failed to read devices from Firebase.");
-      }
+    );
+  }
+
+  const entries = Object.entries(access.devices);
+  if (entries.length === 0) {
+    callbacks.onData([]);
+    return () => {};
+  }
+
+  const deviceMap = new Map<string, DeviceRecord>();
+  const unsubs: Unsubscribe[] = [];
+
+  const emit = () => {
+    const list = Array.from(deviceMap.values()).sort((a, b) =>
+      (a.meta?.name || a.id).localeCompare(b.meta?.name || b.id)
+    );
+    callbacks.onData(list);
+  };
+
+  const handleErr = (error: Error) => {
+    const msg = error.message || "";
+    if (msg.toLowerCase().includes("permission_denied") || msg.toLowerCase().includes("permission denied")) {
+      callbacks.onPermissionDenied();
+    } else {
+      callbacks.onError(msg || "Failed to read device data from Firebase.");
     }
-  );
+  };
+
+  for (const [deviceId, level] of entries) {
+    deviceMap.set(deviceId, {
+      id: deviceId,
+      accessLevel: level,
+    });
+
+    const updateField = (apply: (cur: DeviceRecord) => DeviceRecord) => {
+      const existing = deviceMap.get(deviceId) || { id: deviceId, accessLevel: level };
+      deviceMap.set(deviceId, apply(existing));
+      emit();
+    };
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/meta`),
+        (snap) => {
+          const val = (snap.val() as DeviceMeta | null) ?? undefined;
+          updateField((cur) => ({ ...cur, meta: val }));
+        },
+        handleErr
+      )
+    );
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/state`),
+        (snap) => {
+          const val = (snap.val() as DeviceState | null) ?? undefined;
+          updateField((cur) => ({ ...cur, state: val }));
+        },
+        handleErr
+      )
+    );
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/commandAck`),
+        (snap) => {
+          const val = (snap.val() as DeviceCommandAck | null) ?? undefined;
+          updateField((cur) => ({ ...cur, commandAck: val }));
+        },
+        handleErr
+      )
+    );
+
+    if (canOtaRebootLevel(level)) {
+      unsubs.push(
+        onValue(
+          ref(db, `/devices/${deviceId}/localSecret`),
+          (snap) => {
+            const val = typeof snap.val() === "string" ? (snap.val() as string) : undefined;
+            updateField((cur) => ({ ...cur, localSecret: val }));
+          },
+          handleErr
+        )
+      );
+    }
+  }
+
+  return () => {
+    for (const unsub of unsubs) {
+      unsub();
+    }
+    deviceMap.clear();
+  };
 }
 
 export async function sendDeviceCommand(

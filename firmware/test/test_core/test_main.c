@@ -290,6 +290,14 @@ static void test_ota_semver_and_manifest_validation(void) {
     TEST_ASSERT_TRUE(ota_compare_semver("3.0.0", "2.9.9") > 0);
     TEST_ASSERT_EQUAL_INT(0, ota_compare_semver("2.0.0", "2.0.0"));
     TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-alpha.2", "2.0.0-alpha.1") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-alpha.10", "2.0.0-alpha.7") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-alpha.10", "2.0.0-alpha.2") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-alpha.9", "2.0.0-alpha.10") < 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-beta.1", "2.0.0-alpha.10") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-alpha.1", "2.0.0-alpha") > 0);
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0-1", "2.0.0-alpha") < 0);
+    TEST_ASSERT_EQUAL_INT(0, ota_compare_semver("2.0.0-alpha.10+build.1", "2.0.0-alpha.10+build.2"));
+    TEST_ASSERT_TRUE(ota_compare_semver("2.0.0", "2.0.0-alpha.10") > 0);
 
     TEST_ASSERT_TRUE(ota_is_safe_filename("firmware.bin"));
     TEST_ASSERT_TRUE(ota_is_safe_filename("garage-v2.0.1.bin"));

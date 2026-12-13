@@ -15,7 +15,7 @@ enum class WifiModeState {
 class WifiService {
 public:
     void begin(ConfigStore *store);
-    void loop();
+    void loop(bool deferBlockingScans = false);
 
     // Schedules a fresh STA connection attempt (e.g. after saving a WiFi network).
     void requestReconnect();
