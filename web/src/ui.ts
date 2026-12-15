@@ -133,7 +133,7 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
     firmwareDd,
     el("dt", undefined, "Local IP"),
     ipDd,
-    el("dt", undefined, "WiFi RSSI"),
+    el("dt", undefined, "WiFi"),
     rssiDd,
     ackDt,
     ackDd
@@ -240,11 +240,13 @@ function patchDeviceCard(
 
   const fw = device.meta?.firmwareVersion ? `v${device.meta.firmwareVersion}` : "—";
   const ip = device.meta?.ip || "—";
-  const rssi = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : "—";
+  const ssid = device.state?.ssid?.trim();
+  const rssiPart = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : undefined;
+  const wifi = ssid && rssiPart ? `${ssid} (${rssiPart})` : (ssid ?? rssiPart ?? "—");
   if (handle.lastSeenDd.textContent !== updated.label) handle.lastSeenDd.textContent = updated.label;
   if (handle.firmwareDd.textContent !== fw) handle.firmwareDd.textContent = fw;
   if (handle.ipDd.textContent !== ip) handle.ipDd.textContent = ip;
-  if (handle.rssiDd.textContent !== rssi) handle.rssiDd.textContent = rssi;
+  if (handle.rssiDd.textContent !== wifi) handle.rssiDd.textContent = wifi;
 
   if (device.commandAck?.status) {
     const ackTime = device.commandAck.handledAtSec

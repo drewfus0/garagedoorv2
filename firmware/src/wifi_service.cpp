@@ -57,6 +57,13 @@ String WifiService::currentIp() const {
     return String(F("0.0.0.0"));
 }
 
+String WifiService::currentSsid() const {
+    if (WiFi.status() == WL_CONNECTED) {
+        return WiFi.SSID();
+    }
+    return String();
+}
+
 int32_t WifiService::currentRssi() const {
     if (WiFi.status() == WL_CONNECTED) {
         return WiFi.RSSI();
@@ -214,7 +221,8 @@ void WifiService::loop(bool deferBlockingScans) {
             if (WiFi.status() == WL_CONNECTED) {
                 mode_ = WifiModeState::CONNECTED_STA;
                 staLostSinceMs_ = 0;
-                Serial.printf("[wifi] Connected! IP=%s RSSI=%d dBm\n",
+                Serial.printf("[wifi] Connected! SSID=%s IP=%s RSSI=%d dBm\n",
+                              WiFi.SSID().c_str(),
                               WiFi.localIP().toString().c_str(),
                               WiFi.RSSI());
                 startMdns();

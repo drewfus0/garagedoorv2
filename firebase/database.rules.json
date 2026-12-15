@@ -130,6 +130,7 @@
           "door": { ".validate": "newData.val() === 'open' || newData.val() === 'closed' || newData.val() === 'unknown'" },
           "updatedAtSec": { ".validate": "newData.isNumber()" },
           "rssi": { ".validate": "newData.isNumber()" },
+          "ssid": { ".validate": "newData.isString() && newData.val().length <= 32" },
           "uptimeSec": { ".validate": "newData.isNumber()" },
           "$other": { ".validate": false }
         },

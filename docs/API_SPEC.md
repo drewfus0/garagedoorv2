@@ -68,6 +68,7 @@
         "door": "closed",
         "updatedAtSec": 1730000123,
         "rssi": -58,
+        "ssid": "HomeWiFi",
         "uptimeSec": 123
       },
       "command": {
@@ -123,7 +124,7 @@ All responses use `Content-Type: application/json`.
 | :--- | :--- | :---: | :--- |
 | `GET` | `/api/v1/info` | No | `{ deviceId, name, firmwareVersion, apiVersion, mode }` |
 | `GET` | `/api/v1/challenge` | No | `{ nonce, expiresInSec }` |
-| `GET` | `/api/v1/status` | HMAC | `{ doorState, uptimeSec, freeHeap, rssi, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
+| `GET` | `/api/v1/status` | HMAC | `{ doorState, uptimeSec, freeHeap, rssi, ssid, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
 | `POST` | `/api/v1/toggle` | HMAC | Triggers 300 ms relay pulse. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |
 | `GET` | `/api/v1/wifi/networks` | HMAC | `{ networks: [{ ssid, enabled }] }` (passwords omitted). |
 | `GET` | `/api/v1/wifi/scan` | HMAC | `{ networks: [{ ssid, rssi, channel, encryption }] }` |

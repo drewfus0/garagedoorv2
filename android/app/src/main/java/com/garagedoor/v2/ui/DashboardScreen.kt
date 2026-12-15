@@ -307,6 +307,7 @@ fun DashboardScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceCard(
     device: GarageDevice,
@@ -349,7 +350,10 @@ private fun DeviceCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 AssistChip(
                     onClick = {},
                     label = { Text(if (device.canUseLan) "LAN Direct" else "Cloud") }
@@ -358,8 +362,14 @@ private fun DeviceCard(
                     onClick = {},
                     label = { Text(if (device.isOnline()) "Online" else "Offline") }
                 )
-                device.rssi?.let { rssi ->
-                    AssistChip(onClick = {}, label = { Text("$rssi dBm") })
+                val wifiLabel = when {
+                    !device.ssid.isNullOrBlank() && device.rssi != null -> "${device.ssid} (${device.rssi} dBm)"
+                    !device.ssid.isNullOrBlank() -> device.ssid
+                    device.rssi != null -> "${device.rssi} dBm"
+                    else -> null
+                }
+                wifiLabel?.let { label ->
+                    AssistChip(onClick = {}, label = { Text(label) })
                 }
             }
 

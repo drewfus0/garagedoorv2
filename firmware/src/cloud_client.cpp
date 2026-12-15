@@ -312,6 +312,10 @@ void CloudClient::publishState() {
     doc["door"] = door_sensor_state_str(door_sensor_state(sensor_));
     doc["updatedAtSec"] = currentEpochSec();
     doc["rssi"] = wifi_->currentRssi();
+    String ssid = wifi_->currentSsid();
+    if (!ssid.isEmpty()) {
+        doc["ssid"] = ssid;
+    }
     doc["uptimeSec"] = millis() / 1000U;
 
     String json;

@@ -17,6 +17,7 @@ export interface DeviceState {
   door?: DoorState;
   updatedAtSec?: number;
   rssi?: number;
+  ssid?: string;
   uptimeSec?: number;
 }
 

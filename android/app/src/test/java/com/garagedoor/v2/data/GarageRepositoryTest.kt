@@ -180,7 +180,7 @@ class GarageRepositoryTest {
     @Test
     fun newerCloudDoorStateOverridesOlderLanStatusCache() = runTest {
         val local = FakeLocalApi(
-            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "closed", rssi = -60))
+            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "closed", rssi = -60, ssid = "LanWifi"))
         )
         val lanFlow = MutableStateFlow(
             mapOf(
@@ -217,6 +217,7 @@ class GarageRepositoryTest {
                     doorState = DoorState.OPEN,
                     updatedAtSec = 1005L,
                     rssi = -70,
+                    ssid = "CloudWifi",
                     localSecret = "a".repeat(64)
                 )
             )
@@ -225,13 +226,14 @@ class GarageRepositoryTest {
         val (_, devices) = repo.observeMergedDevices(cloudFlow).first()
         assertEquals(DoorState.OPEN, devices[0].doorState)
         assertEquals(-70, devices[0].rssi)
+        assertEquals("CloudWifi", devices[0].ssid)
         assertEquals(1005L, devices[0].updatedAtSec)
     }
 
     @Test
     fun staleLanStatusIgnoredWhenDeviceLeavesLan() = runTest {
         val local = FakeLocalApi(
-            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "closed", rssi = -60))
+            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "closed", rssi = -60, ssid = "LanWifi"))
         )
         val lanFlow = MutableStateFlow(
             mapOf(
@@ -268,7 +270,7 @@ class GarageRepositoryTest {
     @Test
     fun freshLanStatusOverridesOlderCloudStateWhileOnLan() = runTest {
         val local = FakeLocalApi(
-            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "open", rssi = -55))
+            statusResult = LocalCallResult.Success(LocalStatusDto(doorState = "open", rssi = -55, ssid = "HomeGarage5G"))
         )
         val lanFlow = MutableStateFlow(
             mapOf(
@@ -300,6 +302,7 @@ class GarageRepositoryTest {
         val (_, devices) = repo.observeMergedDevices(cloudFlow).first()
         assertEquals(DoorState.OPEN, devices[0].doorState)
         assertEquals(-55, devices[0].rssi)
+        assertEquals("HomeGarage5G", devices[0].ssid)
         assertEquals(1000L, devices[0].updatedAtSec)
     }
 

@@ -85,6 +85,8 @@ class GarageRepository(
                         ?: (if (useLanStatus) activeLanStatus?.dto?.ip?.takeIf { it.isNotBlank() } else null)
                         ?: cloud?.ip,
                     rssi = (if (useLanStatus) activeLanStatus?.dto?.rssi else null) ?: cloud?.rssi,
+                    ssid = (if (useLanStatus) activeLanStatus?.dto?.ssid?.takeIf { it.isNotBlank() } else null)
+                        ?: cloud?.ssid?.takeIf { it.isNotBlank() },
                     updatedAtSec = if (useLanStatus) activeLanStatus?.fetchedAtEpochSec else cloudUpdatedAt,
                     lastAckStatus = cloud?.lastAckStatus,
                     localSecret = resolvedSecret,

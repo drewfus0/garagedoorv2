@@ -547,6 +547,7 @@ describe("Device account permissions", () => {
         door: "open",
         updatedAtSec: 1730000505,
         rssi: -61,
+        ssid: "GarageNet",
         uptimeSec: 5,
       })
     );
@@ -568,6 +569,13 @@ describe("Device account permissions", () => {
       set(ref(db, `/devices/${DEVICE_A_ID}/state`), {
         door: "ajar",
         updatedAtSec: 1730000505,
+      })
+    );
+    await assertFails(
+      set(ref(db, `/devices/${DEVICE_A_ID}/state`), {
+        door: "closed",
+        updatedAtSec: 1730000505,
+        ssid: "x".repeat(33),
       })
     );
     await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/localSecret`), "too-short"));

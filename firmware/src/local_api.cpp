@@ -124,7 +124,8 @@ async function refreshAll(){
   if(!sessionStorage.getItem("localSecret"))return;
   const st=await signedFetch("GET","/api/v1/status");
   $("door").textContent=st.doorState;
-  $("meta").textContent="IP "+st.ip+" | RSSI "+st.rssi+" dBm | Up "+st.uptimeSec+"s";
+  const wifiMeta=st.ssid?"WiFi "+st.ssid+" ("+st.rssi+" dBm)":"RSSI "+st.rssi+" dBm";
+  $("meta").textContent="IP "+st.ip+" | "+wifiMeta+" | Up "+st.uptimeSec+"s";
   const wl=await signedFetch("GET","/api/v1/wifi/networks");
   const box=$("netList");box.textContent="";
   (wl.networks||[]).forEach(n=>{
@@ -293,6 +294,7 @@ void LocalApi::handleStatus() {
     doc["uptimeSec"] = nowMs / 1000U;
     doc["freeHeap"] = ESP.getFreeHeap();
     doc["rssi"] = wifi_->currentRssi();
+    doc["ssid"] = wifi_->currentSsid();
     doc["ip"] = wifi_->currentIp();
     doc["firebaseConnected"] = firebaseConnected_;
     doc["sensorInverted"] = store_->config().sensorInverted;

@@ -26,6 +26,7 @@ public:
     const char *modeStr() const { return isApMode() ? "ap" : "sta"; }
 
     String currentIp() const;
+    String currentSsid() const;
     String apSsid() const;
     int32_t currentRssi() const;
 

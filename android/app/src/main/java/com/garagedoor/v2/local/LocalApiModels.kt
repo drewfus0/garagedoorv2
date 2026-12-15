@@ -24,6 +24,7 @@ data class LocalStatusDto(
     @SerializedName("uptimeSec") val uptimeSec: Long = 0,
     @SerializedName("freeHeap") val freeHeap: Long = 0,
     @SerializedName("rssi") val rssi: Int = 0,
+    @SerializedName("ssid") val ssid: String? = null,
     @SerializedName("ip") val ip: String = "",
     @SerializedName("firebaseConnected") val firebaseConnected: Boolean = false,
     @SerializedName("sensorInverted") val sensorInverted: Boolean = false,

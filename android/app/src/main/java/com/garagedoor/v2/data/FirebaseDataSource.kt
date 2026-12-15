@@ -249,6 +249,7 @@ class FirebaseDataSource(
                                 doorState = DoorState.fromWire(state.child("door").getValue(String::class.java)),
                                 updatedAtSec = state.child("updatedAtSec").getValue(Long::class.java),
                                 rssi = state.child("rssi").getValue(Int::class.java),
+                                ssid = state.child("ssid").getValue(String::class.java),
                                 lastAckStatus = ack.child("status").getValue(String::class.java),
                                 lastAckAtSec = ack.child("handledAtSec").getValue(Long::class.java),
                                 localSecret = child.child("localSecret").getValue(String::class.java),
@@ -325,7 +326,8 @@ class FirebaseDataSource(
                         cur.copy(
                             doorState = DoorState.fromWire(state.child("door").getValue(String::class.java)),
                             updatedAtSec = state.child("updatedAtSec").getValue(Long::class.java),
-                            rssi = state.child("rssi").getValue(Int::class.java)
+                            rssi = state.child("rssi").getValue(Int::class.java),
+                            ssid = state.child("ssid").getValue(String::class.java)
                         )
                     }
                 }
