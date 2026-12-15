@@ -161,6 +161,16 @@ void CloudClient::onDoorStateChanged() {
     stateDirty_ = true;
 }
 
+void CloudClient::onMetaChanged() {
+    metaDirty_ = true;
+}
+
+void CloudClient::onCredentialsChanged() {
+    Serial.println(F("[cloud] Firebase credentials updated; restarting cloud client"));
+    stop();
+    resume();
+}
+
 bool CloudClient::consumeOtaRequested() {
     if (otaRequested_ &&
         !ackPending_ &&
@@ -257,6 +267,7 @@ void CloudClient::publishInitialNodes() {
     publishState();
     initialPublished_ = true;
     stateDirty_ = false;
+    metaDirty_ = false;
     lastHeartbeatMs_ = millis();
 }
 
@@ -265,10 +276,11 @@ void CloudClient::publishMeta() {
         return;
     }
     const DeviceConfig &cfg = store_->config();
+    String currentIp = wifi_->currentIp();
     JsonDocument doc;
     doc["name"] = cfg.name;
     doc["firmwareVersion"] = FIRMWARE_VERSION;
-    doc["ip"] = wifi_->currentIp();
+    doc["ip"] = currentIp;
     doc["mac"] = WiFi.macAddress();
     doc["bootAtSec"] = bootEpochSec_;
 
@@ -278,6 +290,7 @@ void CloudClient::publishMeta() {
     impl_->restSsl.setX509Time(time(nullptr));
     String path = "/devices/" + cfg.deviceId + "/meta";
     impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setMeta");
+    lastPublishedIp_ = currentIp;
 }
 
 void CloudClient::publishLocalSecret() {
@@ -338,6 +351,11 @@ void CloudClient::flushPendingWrites() {
         String path = "/devices/" + store_->config().deviceId + "/commandAck";
         impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setAck");
         ackPending_ = false;
+    }
+
+    if (metaDirty_) {
+        metaDirty_ = false;
+        publishMeta();
     }
 
     if (stateDirty_) {
@@ -421,8 +439,33 @@ void CloudClient::handleCommandJson(const String &payload) {
 
 void CloudClient::loop() {
     if (stopped_ || wifi_ == nullptr || !wifi_->isStaConnected()) {
+        if (wasStaConnected_ || streamStarted_) {
+            pauseCommandStream();
+            if (impl_ != nullptr) {
+                impl_->restSsl.stop();
+            }
+        }
+        wasStaConnected_ = false;
         ready_ = false;
         return;
+    }
+
+    if (!wasStaConnected_) {
+        wasStaConnected_ = true;
+        if (started_ && initialPublished_) {
+            // WiFi STA reconnected after an outage: drop any stale TLS sockets and refresh IP/state.
+            pauseCommandStream();
+            if (impl_ != nullptr) {
+                impl_->restSsl.stop();
+            }
+            restFinishedAtMs_ = 0;
+            if (wifi_->currentIp() != lastPublishedIp_) {
+                metaDirty_ = true;
+            }
+            stateDirty_ = true;
+            Serial.printf("[cloud] WiFi STA reconnected (ip=%s); refreshing cloud state and SSE stream\n",
+                          wifi_->currentIp().c_str());
+        }
     }
 
     // Real-time safety: never run BearSSL TLS handshakes while the 300 ms relay pulse is active.
@@ -482,7 +525,7 @@ void CloudClient::loop() {
     // Toggle acks wait for ACK_DEBOUNCE_MS of quiet time so rapid taps keep SSE continuously open.
     bool ackReadyToFlush = ackPending_ &&
         (ackImmediate_ || (uint32_t)(nowMs - ackQueuedAtMs_) >= ACK_DEBOUNCE_MS);
-    if ((ackReadyToFlush || stateDirty_) && impl_->restClient.taskCount() == 0) {
+    if ((ackReadyToFlush || stateDirty_ || metaDirty_) && impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
         return;
     }

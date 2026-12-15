@@ -73,6 +73,213 @@ function doorBadgeInfo(door?: string): { cls: string; text: string; cue: string 
   }
 }
 
+interface DeviceCardHandle {
+  card: HTMLElement;
+  nameEl: HTMLElement;
+  presenceEl: HTMLElement;
+  doorBannerEl: HTMLElement;
+  doorTextEl: HTMLElement;
+  doorCueEl: HTMLElement;
+  lastSeenDd: HTMLElement;
+  firmwareDd: HTMLElement;
+  ipDd: HTMLElement;
+  rssiDd: HTMLElement;
+  ackDt: HTMLElement;
+  ackDd: HTMLElement;
+  actionsWrap: HTMLElement;
+  toggleBtn: HTMLButtonElement;
+  secondaryWrap: HTMLElement;
+  otaBtn: HTMLButtonElement;
+  rebootBtn: HTMLButtonElement;
+  copyBtn: HTMLButtonElement;
+  deviceId: string;
+  deviceName: string;
+  localSecret: string | undefined;
+  actions: DeviceCardActions;
+}
+
+const deviceCardHandles = new WeakMap<HTMLElement, DeviceCardHandle>();
+
+function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceCardHandle {
+  const card = el("article", "card device-card");
+  card.dataset.deviceId = deviceId;
+
+  const top = el("div", "device-top");
+  const titleWrap = el("div");
+  const nameEl = el("h3", "device-name", "");
+  titleWrap.append(nameEl, el("div", "device-id", `ID: ${deviceId}`));
+
+  const presenceEl = el("span", "presence-badge presence-offline", "Offline");
+  top.append(titleWrap, presenceEl);
+
+  const doorBannerEl = el("div", "door-banner door-unknown");
+  const doorTextEl = el("span", undefined, "UNKNOWN");
+  const doorCueEl = el("span", undefined, "? No reading");
+  doorBannerEl.append(doorTextEl, doorCueEl);
+
+  const dl = el("dl", "meta-list");
+  const lastSeenDd = el("dd", undefined, "—");
+  const firmwareDd = el("dd", undefined, "—");
+  const ipDd = el("dd", undefined, "—");
+  const rssiDd = el("dd", undefined, "—");
+  const ackDt = el("dt", undefined, "Last Ack");
+  const ackDd = el("dd", undefined, "");
+  ackDt.hidden = true;
+  ackDd.hidden = true;
+  dl.append(
+    el("dt", undefined, "Last seen"),
+    lastSeenDd,
+    el("dt", undefined, "Firmware"),
+    firmwareDd,
+    el("dt", undefined, "Local IP"),
+    ipDd,
+    el("dt", undefined, "WiFi RSSI"),
+    rssiDd,
+    ackDt,
+    ackDd
+  );
+
+  const actionsWrap = el("div", "device-actions");
+  const toggleBtn = el("button", "btn btn-primary btn-full", "Toggle Garage Door");
+  toggleBtn.type = "button";
+
+  const secondaryWrap = el("div", "secondary-actions");
+  const otaBtn = el("button", "btn btn-secondary btn-sm", "Check OTA Update");
+  otaBtn.type = "button";
+  const rebootBtn = el("button", "btn btn-secondary btn-sm", "Reboot");
+  rebootBtn.type = "button";
+  const copyBtn = el("button", "btn btn-secondary btn-sm", "Copy Local Secret");
+  copyBtn.type = "button";
+
+  secondaryWrap.append(otaBtn, rebootBtn, copyBtn);
+  actionsWrap.append(toggleBtn, secondaryWrap);
+  card.append(top, doorBannerEl, dl, actionsWrap);
+
+  const handle: DeviceCardHandle = {
+    card,
+    nameEl,
+    presenceEl,
+    doorBannerEl,
+    doorTextEl,
+    doorCueEl,
+    lastSeenDd,
+    firmwareDd,
+    ipDd,
+    rssiDd,
+    ackDt,
+    ackDd,
+    actionsWrap,
+    toggleBtn,
+    secondaryWrap,
+    otaBtn,
+    rebootBtn,
+    copyBtn,
+    deviceId,
+    deviceName: `Garage ${deviceId}`,
+    localSecret: undefined,
+    actions,
+  };
+
+  toggleBtn.addEventListener("click", () => {
+    toggleBtn.disabled = true;
+    toggleBtn.textContent = "Sending…";
+    void handle.actions.onToggle(handle.deviceId);
+  });
+  otaBtn.addEventListener("click", () => {
+    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "ota_update");
+  });
+  rebootBtn.addEventListener("click", () => {
+    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "reboot");
+  });
+  copyBtn.addEventListener("click", () => {
+    if (handle.localSecret) {
+      handle.actions.onCopySecret(handle.localSecret, handle.deviceName);
+    }
+  });
+
+  deviceCardHandles.set(card, handle);
+  return handle;
+}
+
+function patchDeviceCard(
+  handle: DeviceCardHandle,
+  device: DeviceRecord,
+  cooldownUntilByDevice: Map<string, number>,
+  actions: DeviceCardActions,
+  nowMs: number
+): void {
+  const name = device.meta?.name || `Garage ${device.id}`;
+  handle.deviceName = name;
+  handle.localSecret = device.localSecret;
+  handle.actions = actions;
+
+  if (handle.nameEl.textContent !== name) {
+    handle.nameEl.textContent = name;
+  }
+
+  const updated = formatUpdated(device.state?.updatedAtSec);
+  const presenceCls = `presence-badge ${updated.isOnline ? "presence-online" : "presence-offline"}`;
+  const presenceText = updated.isOnline ? "Online" : "Offline";
+  if (handle.presenceEl.className !== presenceCls) {
+    handle.presenceEl.className = presenceCls;
+  }
+  if (handle.presenceEl.textContent !== presenceText) {
+    handle.presenceEl.textContent = presenceText;
+  }
+
+  const door = doorBadgeInfo(device.state?.door);
+  if (handle.doorBannerEl.className !== door.cls) {
+    handle.doorBannerEl.className = door.cls;
+  }
+  if (handle.doorTextEl.textContent !== door.text) {
+    handle.doorTextEl.textContent = door.text;
+  }
+  if (handle.doorCueEl.textContent !== door.cue) {
+    handle.doorCueEl.textContent = door.cue;
+  }
+
+  const fw = device.meta?.firmwareVersion ? `v${device.meta.firmwareVersion}` : "—";
+  const ip = device.meta?.ip || "—";
+  const rssi = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : "—";
+  if (handle.lastSeenDd.textContent !== updated.label) handle.lastSeenDd.textContent = updated.label;
+  if (handle.firmwareDd.textContent !== fw) handle.firmwareDd.textContent = fw;
+  if (handle.ipDd.textContent !== ip) handle.ipDd.textContent = ip;
+  if (handle.rssiDd.textContent !== rssi) handle.rssiDd.textContent = rssi;
+
+  if (device.commandAck?.status) {
+    const ackTime = device.commandAck.handledAtSec
+      ? timeFormatter.format(new Date(device.commandAck.handledAtSec * 1000))
+      : "";
+    const ackText = `${device.commandAck.status}${ackTime ? ` (${ackTime})` : ""}`;
+    handle.ackDt.hidden = false;
+    handle.ackDd.hidden = false;
+    if (handle.ackDd.textContent !== ackText) handle.ackDd.textContent = ackText;
+  } else {
+    handle.ackDt.hidden = true;
+    handle.ackDd.hidden = true;
+  }
+
+  const showToggle = canToggleLevel(device.accessLevel);
+  handle.toggleBtn.hidden = !showToggle;
+  if (showToggle) {
+    const cooldownUntil = cooldownUntilByDevice.get(device.id) || 0;
+    const coolingDown = cooldownUntil > nowMs;
+    handle.toggleBtn.disabled = coolingDown;
+    const nextLabel = coolingDown ? "Cooling down…" : "Toggle Garage Door";
+    if (handle.toggleBtn.textContent !== nextLabel) {
+      handle.toggleBtn.textContent = nextLabel;
+    }
+  }
+
+  const showOtaReboot = canOtaRebootLevel(device.accessLevel);
+  const showCopy = Boolean(device.localSecret);
+  handle.otaBtn.hidden = !showOtaReboot;
+  handle.rebootBtn.hidden = !showOtaReboot;
+  handle.copyBtn.hidden = !showCopy;
+  handle.secondaryWrap.hidden = !showOtaReboot && !showCopy;
+  handle.actionsWrap.hidden = !showToggle && handle.secondaryWrap.hidden;
+}
+
 export function renderDevices(
   container: HTMLElement,
   emptyEl: HTMLElement,
@@ -80,114 +287,43 @@ export function renderDevices(
   cooldownUntilByDevice: Map<string, number>,
   actions: DeviceCardActions
 ): void {
-  container.replaceChildren();
-
   if (devices.length === 0) {
+    container.replaceChildren();
     emptyEl.hidden = false;
     return;
   }
   emptyEl.hidden = true;
 
-  const nowMs = Date.now();
-
-  for (const device of devices) {
-    const name = device.meta?.name || `Garage ${device.id}`;
-    const card = el("article", "card device-card");
-
-    // Top row: Name + ID + Online/Offline pill
-    const top = el("div", "device-top");
-    const titleWrap = el("div");
-    titleWrap.append(
-      el("h3", "device-name", name),
-      el("div", "device-id", `ID: ${device.id}`)
-    );
-
-    const updated = formatUpdated(device.state?.updatedAtSec);
-    const presence = el(
-      "span",
-      `presence-badge ${updated.isOnline ? "presence-online" : "presence-offline"}`,
-      updated.isOnline ? "Online" : "Offline"
-    );
-    top.append(titleWrap, presence);
-
-    // Door state banner (color + text cue for accessibility)
-    const door = doorBadgeInfo(device.state?.door);
-    const doorBanner = el("div", door.cls);
-    doorBanner.append(el("span", undefined, door.text), el("span", undefined, door.cue));
-
-    // Telemetry metadata list
-    const dl = el("dl", "meta-list");
-    const addMeta = (term: string, val: string) => {
-      dl.append(el("dt", undefined, term), el("dd", undefined, val));
-    };
-    addMeta("Last seen", updated.label);
-    addMeta("Firmware", device.meta?.firmwareVersion ? `v${device.meta.firmwareVersion}` : "—");
-    addMeta("Local IP", device.meta?.ip || "—");
-    addMeta("WiFi RSSI", device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : "—");
-    if (device.commandAck?.status) {
-      const ackTime = device.commandAck.handledAtSec
-        ? timeFormatter.format(new Date(device.commandAck.handledAtSec * 1000))
-        : "";
-      addMeta("Last Ack", `${device.commandAck.status}${ackTime ? ` (${ackTime})` : ""}`);
-    }
-
-    // Primary Toggle button (respects 300ms cooldown + per-device access level)
-    const actionsWrap = el("div", "device-actions");
-    if (canToggleLevel(device.accessLevel)) {
-      const toggleBtn = el("button", "btn btn-primary btn-full", "Toggle Garage Door");
-      toggleBtn.type = "button";
-      const cooldownUntil = cooldownUntilByDevice.get(device.id) || 0;
-      if (cooldownUntil > nowMs) {
-        toggleBtn.disabled = true;
-        toggleBtn.textContent = "Cooling down…";
-      }
-      toggleBtn.addEventListener("click", () => {
-        toggleBtn.disabled = true;
-        toggleBtn.textContent = "Sending…";
-        void actions.onToggle(device.id);
-      });
-      actionsWrap.append(toggleBtn);
-    }
-
-    // Secondary actions row (OTA/Reboot require ota_reboot+ level; Copy Secret requires localSecret)
-    const secondary = el("div", "secondary-actions");
-
-    if (canOtaRebootLevel(device.accessLevel)) {
-      const otaBtn = el("button", "btn btn-secondary btn-sm", "Check OTA Update");
-      otaBtn.type = "button";
-      otaBtn.addEventListener("click", () => {
-        actions.onConfirmedAction(device.id, name, "ota_update");
-      });
-
-      const rebootBtn = el("button", "btn btn-secondary btn-sm", "Reboot");
-      rebootBtn.type = "button";
-      rebootBtn.addEventListener("click", () => {
-        actions.onConfirmedAction(device.id, name, "reboot");
-      });
-
-      secondary.append(otaBtn, rebootBtn);
-    }
-
-    if (device.localSecret) {
-      const secret = device.localSecret;
-      const copyBtn = el("button", "btn btn-secondary btn-sm", "Copy Local Secret");
-      copyBtn.type = "button";
-      copyBtn.addEventListener("click", () => {
-        actions.onCopySecret(secret, name);
-      });
-      secondary.append(copyBtn);
-    }
-
-    if (secondary.childElementCount > 0) {
-      actionsWrap.append(secondary);
-    }
-    if (actionsWrap.childElementCount > 0) {
-      card.append(top, doorBanner, dl, actionsWrap);
+  const existingById = new Map<string, DeviceCardHandle>();
+  for (const child of Array.from(container.children)) {
+    const elNode = child as HTMLElement;
+    const id = elNode.dataset.deviceId;
+    const handle = deviceCardHandles.get(elNode);
+    if (id && handle) {
+      existingById.set(id, handle);
     } else {
-      card.append(top, doorBanner, dl);
+      elNode.remove();
     }
-    container.append(card);
   }
+
+  const incomingIds = new Set(devices.map((d) => d.id));
+  for (const [id, handle] of existingById.entries()) {
+    if (!incomingIds.has(id)) {
+      handle.card.remove();
+      existingById.delete(id);
+    }
+  }
+
+  const nowMs = Date.now();
+  devices.forEach((device, index) => {
+    const handle = existingById.get(device.id) ?? createDeviceCard(device.id, actions);
+    patchDeviceCard(handle, device, cooldownUntilByDevice, actions, nowMs);
+
+    const currentAtIndex = container.children[index] as HTMLElement | undefined;
+    if (currentAtIndex !== handle.card) {
+      container.insertBefore(handle.card, currentAtIndex ?? null);
+    }
+  });
 }
 
 export function openConfirmDialog(

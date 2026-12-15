@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.ArrayDeque
 import java.util.concurrent.Executors
 
 data class DiscoveredLanDevice(
@@ -37,6 +40,9 @@ class NsdDiscoveryManager(context: Context) {
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var isDiscovering = false
     private var activeClients = 0
+    private val activeServiceCallbacks = mutableSetOf<Any>()
+    private val pendingLegacyResolves = ArrayDeque<NsdServiceInfo>()
+    private var isLegacyResolving = false
 
     private val _discovered = MutableStateFlow<Map<String, DiscoveredLanDevice>>(emptyMap())
     val discovered: StateFlow<Map<String, DiscoveredLanDevice>> = _discovered.asStateFlow()
@@ -110,6 +116,19 @@ class NsdDiscoveryManager(context: Context) {
         val listener = discoveryListener
         discoveryListener = null
         isDiscovering = false
+        pendingLegacyResolves.clear()
+        isLegacyResolving = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callbacks = activeServiceCallbacks.toList()
+            activeServiceCallbacks.clear()
+            for (cb in callbacks) {
+                runCatching {
+                    nsdManager.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback)
+                }
+            }
+        } else {
+            activeServiceCallbacks.clear()
+        }
         if (listener != null) {
             runCatching { nsdManager.stopServiceDiscovery(listener) }
         }
@@ -119,45 +138,91 @@ class NsdDiscoveryManager(context: Context) {
 
     private fun resolveService(serviceInfo: NsdServiceInfo) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    Log.w(TAG, "ServiceInfoCallback registration failed (${serviceInfo.serviceName}): $errorCode")
+                    synchronized(this@NsdDiscoveryManager) {
+                        activeServiceCallbacks.remove(this)
+                    }
+                }
+
+                override fun onServiceUpdated(info: NsdServiceInfo) {
+                    val host = selectPreferredHostAddress(info.hostAddresses) ?: return
+                    upsertResolved(info, host, info.port)
+                    synchronized(this@NsdDiscoveryManager) {
+                        activeServiceCallbacks.remove(this)
+                    }
+                    runCatching { nsdManager.unregisterServiceInfoCallback(this) }
+                }
+
+                override fun onServiceLost() = Unit
+
+                override fun onServiceInfoCallbackUnregistered() {
+                    synchronized(this@NsdDiscoveryManager) {
+                        activeServiceCallbacks.remove(this)
+                    }
+                }
+            }
+            synchronized(this) {
+                if (!isDiscovering) return
+                activeServiceCallbacks.add(callback)
+            }
             try {
                 nsdManager.registerServiceInfoCallback(
                     serviceInfo,
                     resolveExecutor,
-                    object : NsdManager.ServiceInfoCallback {
-                        override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
-
-                        override fun onServiceUpdated(info: NsdServiceInfo) {
-                            val host = info.hostAddresses.firstOrNull()?.hostAddress ?: return
-                            upsertResolved(info, host, info.port)
-                            runCatching { nsdManager.unregisterServiceInfoCallback(this) }
-                        }
-
-                        override fun onServiceLost() = Unit
-                        override fun onServiceInfoCallbackUnregistered() = Unit
-                    }
+                    callback
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "registerServiceInfoCallback failed: ${e.message}")
+                synchronized(this) {
+                    activeServiceCallbacks.remove(callback)
+                }
             }
         } else {
-            @Suppress("DEPRECATION")
-            try {
-                nsdManager.resolveService(
-                    serviceInfo,
-                    object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-                            Log.w(TAG, "Resolve failed (${info.serviceName}): $errorCode")
-                        }
+            synchronized(this) {
+                if (!isDiscovering) return
+                if (pendingLegacyResolves.none { it.serviceName == serviceInfo.serviceName }) {
+                    pendingLegacyResolves.addLast(serviceInfo)
+                }
+                drainLegacyResolveQueueLocked()
+            }
+        }
+    }
 
-                        override fun onServiceResolved(info: NsdServiceInfo) {
-                            val host = info.host?.hostAddress ?: return
-                            upsertResolved(info, host, info.port)
+    private fun drainLegacyResolveQueueLocked() {
+        if (!isDiscovering || isLegacyResolving) return
+        val next = pendingLegacyResolves.pollFirst() ?: return
+        isLegacyResolving = true
+        @Suppress("DEPRECATION")
+        try {
+            nsdManager.resolveService(
+                next,
+                object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                        Log.w(TAG, "Resolve failed (${info.serviceName}): $errorCode")
+                        synchronized(this@NsdDiscoveryManager) {
+                            isLegacyResolving = false
+                            drainLegacyResolveQueueLocked()
                         }
                     }
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "resolveService failed: ${e.message}")
-            }
+
+                    override fun onServiceResolved(info: NsdServiceInfo) {
+                        val host = selectPreferredHostAddress(listOfNotNull(info.host))
+                        if (host != null) {
+                            upsertResolved(info, host, info.port)
+                        }
+                        synchronized(this@NsdDiscoveryManager) {
+                            isLegacyResolving = false
+                            drainLegacyResolveQueueLocked()
+                        }
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "resolveService failed: ${e.message}")
+            isLegacyResolving = false
+            drainLegacyResolveQueueLocked()
         }
     }
 
@@ -178,4 +243,18 @@ class NsdDiscoveryManager(context: Context) {
         _discovered.update { it + (deviceId to entry) }
         Log.d(TAG, "Resolved LAN device $deviceId at $host:${entry.endpoint.port}")
     }
+}
+
+/**
+ * Selects the best host address for contacting an ESP8266 controller over HTTP:
+ * prefers IPv4 (`Inet4Address`), falling back to a non-link-local IPv6 address.
+ * Skips IPv6 link-local addresses (`fe80::...%iface`) which break OkHttp URLs against ESP8266.
+ */
+internal fun selectPreferredHostAddress(addresses: List<InetAddress>): String? {
+    val ipv4 = addresses.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+    if (ipv4 != null) {
+        return ipv4.hostAddress
+    }
+    val nonLinkLocal = addresses.firstOrNull { !it.isLinkLocalAddress && !it.isLoopbackAddress }
+    return nonLinkLocal?.hostAddress?.substringBefore('%')
 }

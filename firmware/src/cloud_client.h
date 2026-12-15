@@ -28,8 +28,10 @@ public:
     // Resumes cloud sync after an aborted or no-op OTA check.
     void resume() { stopped_ = false; }
 
-    // Notifies cloud immediately when debounced door state changes.
+    // Notifies cloud immediately when debounced door state, metadata, or credentials change.
     void onDoorStateChanged();
+    void onMetaChanged();
+    void onCredentialsChanged();
 
     bool isConnected() const { return ready_ && !stopped_; }
     bool isTimeSynced() const;
@@ -68,6 +70,9 @@ private:
     bool streamStarted_ = false;
     bool stopped_ = false;
     bool stateDirty_ = false;
+    bool metaDirty_ = false;
+    bool wasStaConnected_ = false;
+    String lastPublishedIp_;
     bool ackPending_ = false;
     bool ackImmediate_ = false;
     uint32_t ackQueuedAtMs_ = 0;

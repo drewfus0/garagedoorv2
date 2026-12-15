@@ -57,6 +57,8 @@ fi
 
 BIN_NAME="firmware-${VERSION}.bin"
 for OUT_DIR in "${ROOT_DIR}/web/public/ota" "${ROOT_DIR}/web/dist/ota" "${HOSTING_PUBLIC}/ota"; do
+  # Keep only the current release binary + version.json (prevents stale firmware-*.bin accumulation).
+  rm -rf "$OUT_DIR"
   mkdir -p "$OUT_DIR"
   cp "$BIN_SRC" "${OUT_DIR}/${BIN_NAME}"
   cat > "${OUT_DIR}/version.json" <<EOF

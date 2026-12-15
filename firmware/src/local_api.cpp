@@ -190,6 +190,24 @@ bool LocalApi::consumeOtaRequested() {
     return req;
 }
 
+bool LocalApi::consumeDoorStateChanged() {
+    bool changed = doorStateChanged_;
+    doorStateChanged_ = false;
+    return changed;
+}
+
+bool LocalApi::consumeMetaChanged() {
+    bool changed = metaChanged_;
+    metaChanged_ = false;
+    return changed;
+}
+
+bool LocalApi::consumeCloudCredentialsChanged() {
+    bool changed = cloudCredentialsChanged_;
+    cloudCredentialsChanged_ = false;
+    return changed;
+}
+
 void LocalApi::sendJson(int statusCode, const String &json) {
     server_.sendHeader(F("Cache-Control"), F("no-store"));
     server_.sendHeader(F("X-Content-Type-Options"), F("nosniff"));
@@ -440,34 +458,69 @@ void LocalApi::handleDeviceUpdate() {
     }
 
     DeviceConfig &cfg = store_->config();
+    bool nameChanged = false;
+    bool doorChanged = false;
+    bool credsChanged = false;
+
     if (!doc["name"].isNull()) {
         String name = doc["name"].as<String>();
         if (name.isEmpty() || name.length() > 64) {
             sendError(400, "invalid_name", "Device name must be 1..64 characters");
             return;
         }
-        cfg.name = name;
+        if (cfg.name != name) {
+            cfg.name = name;
+            nameChanged = true;
+        }
     }
     if (!doc["sensorInverted"].isNull()) {
         cfg.sensorInverted = doc["sensorInverted"].as<bool>();
-        door_sensor_set_inverted(sensor_, cfg.sensorInverted);
+        if (door_sensor_set_inverted(sensor_, cfg.sensorInverted)) {
+            doorChanged = true;
+        }
     }
     if (!doc["firebaseApiKey"].isNull()) {
-        cfg.firebase.apiKey = doc["firebaseApiKey"].as<String>();
+        String val = doc["firebaseApiKey"].as<String>();
+        if (cfg.firebase.apiKey != val) {
+            cfg.firebase.apiKey = val;
+            credsChanged = true;
+        }
     }
     if (!doc["firebaseDbUrl"].isNull()) {
-        cfg.firebase.databaseUrl = doc["firebaseDbUrl"].as<String>();
+        String val = doc["firebaseDbUrl"].as<String>();
+        if (cfg.firebase.databaseUrl != val) {
+            cfg.firebase.databaseUrl = val;
+            credsChanged = true;
+        }
     }
     if (!doc["firebaseEmail"].isNull()) {
-        cfg.firebase.email = doc["firebaseEmail"].as<String>();
+        String val = doc["firebaseEmail"].as<String>();
+        if (cfg.firebase.email != val) {
+            cfg.firebase.email = val;
+            credsChanged = true;
+        }
     }
     if (!doc["firebasePassword"].isNull()) {
-        cfg.firebase.password = doc["firebasePassword"].as<String>();
+        String val = doc["firebasePassword"].as<String>();
+        if (cfg.firebase.password != val) {
+            cfg.firebase.password = val;
+            credsChanged = true;
+        }
     }
 
     if (!store_->save()) {
         sendError(500, "save_failed", "Failed to persist configuration");
         return;
+    }
+
+    if (doorChanged) {
+        doorStateChanged_ = true;
+    }
+    if (nameChanged) {
+        metaChanged_ = true;
+    }
+    if (credsChanged) {
+        cloudCredentialsChanged_ = true;
     }
 
     JsonDocument resp;

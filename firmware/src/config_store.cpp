@@ -123,6 +123,13 @@ bool ConfigStore::load() {
 
     config_ = DeviceConfig{};
 
+    if (!LittleFS.exists(CONFIG_PATH) && LittleFS.exists(CONFIG_TMP_PATH)) {
+        Serial.println(F("[config] Recovering /config.json from /config.tmp"));
+        if (!LittleFS.rename(CONFIG_TMP_PATH, CONFIG_PATH)) {
+            Serial.println(F("[config] Failed to promote /config.tmp to /config.json"));
+        }
+    }
+
     if (!LittleFS.exists(CONFIG_PATH)) {
         Serial.println(F("[config] No /config.json found; initializing defaults"));
         applyDefaultsAndBootstrap();
@@ -144,6 +151,11 @@ bool ConfigStore::load() {
         Serial.printf("[config] JSON parse error: %s; recreating defaults\n", err.c_str());
         applyDefaultsAndBootstrap();
         return false;
+    }
+
+    // Remove any leftover /config.tmp from an interrupted write once /config.json parses cleanly.
+    if (LittleFS.exists(CONFIG_TMP_PATH)) {
+        LittleFS.remove(CONFIG_TMP_PATH);
     }
 
     config_.deviceId = doc["deviceId"] | "";

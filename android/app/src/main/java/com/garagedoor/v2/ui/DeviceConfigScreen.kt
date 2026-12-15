@@ -62,10 +62,29 @@ fun DeviceConfigScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var secretInput by rememberSaveable(device.id) { mutableStateOf(device.localSecret.orEmpty()) }
+    var secretDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var nameInput by rememberSaveable(device.id) { mutableStateOf(device.name) }
+    var nameDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var sensorInverted by rememberSaveable(device.id) { mutableStateOf(device.sensorInverted) }
+    var sensorInvertedDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var ssidInput by rememberSaveable { mutableStateOf("") }
     var wifiPasswordInput by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(device.id, device.localSecret) {
+        if (!secretDirty) {
+            secretInput = device.localSecret.orEmpty()
+        }
+    }
+    LaunchedEffect(device.id, device.name) {
+        if (!nameDirty) {
+            nameInput = device.name
+        }
+    }
+    LaunchedEffect(device.id, device.sensorInverted) {
+        if (!sensorInvertedDirty) {
+            sensorInverted = device.sensorInverted
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         if (!statusMessage.isNullOrBlank()) {
@@ -114,7 +133,10 @@ fun DeviceConfigScreen(
                     )
                     OutlinedTextField(
                         value = secretInput,
-                        onValueChange = { secretInput = it },
+                        onValueChange = {
+                            secretInput = it
+                            secretDirty = true
+                        },
                         label = { Text("64-char Local Secret") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -122,13 +144,23 @@ fun DeviceConfigScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { onSaveManualSecret(secretInput) },
+                            onClick = {
+                                secretDirty = false
+                                onSaveManualSecret(secretInput)
+                            },
                             enabled = secretInput.trim().length == 64
                         ) {
                             Text("Save Secret")
                         }
                         if (device.canUseLan) {
-                            OutlinedButton(onClick = onRefresh, enabled = !isBusy) {
+                            OutlinedButton(
+                                onClick = {
+                                    nameDirty = false
+                                    sensorInvertedDirty = false
+                                    onRefresh()
+                                },
+                                enabled = !isBusy
+                            ) {
                                 Text("Refresh")
                             }
                         }
@@ -142,7 +174,10 @@ fun DeviceConfigScreen(
                     Text("Device Settings", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(
                         value = nameInput,
-                        onValueChange = { nameInput = it },
+                        onValueChange = {
+                            nameInput = it
+                            nameDirty = true
+                        },
                         label = { Text("Friendly Name") },
                         singleLine = true,
                         enabled = device.canUseLan && !isBusy,
@@ -163,12 +198,19 @@ fun DeviceConfigScreen(
                         }
                         Switch(
                             checked = sensorInverted,
-                            onCheckedChange = { sensorInverted = it },
+                            onCheckedChange = {
+                                sensorInverted = it
+                                sensorInvertedDirty = true
+                            },
                             enabled = device.canUseLan && !isBusy
                         )
                     }
                     Button(
-                        onClick = { onUpdateDevice(nameInput, sensorInverted) },
+                        onClick = {
+                            nameDirty = false
+                            sensorInvertedDirty = false
+                            onUpdateDevice(nameInput, sensorInverted)
+                        },
                         enabled = device.canUseLan && !isBusy && nameInput.isNotBlank()
                     ) {
                         Text("Save Device Settings")

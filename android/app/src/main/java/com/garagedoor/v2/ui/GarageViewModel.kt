@@ -465,19 +465,21 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveManualSecret(deviceId: String, secret: String) {
-        repo.saveManualSecret(deviceId, secret)
+        val trimmed = secret.trim()
+        repo.saveManualSecret(deviceId, trimmed)
         _uiState.update { it.copy(statusMessage = "Saved local secret") }
-        refreshDeviceConfig(deviceId)
+        refreshDeviceConfig(deviceId, secretOverride = trimmed)
     }
 
-    fun refreshDeviceConfig(deviceId: String) {
+    fun refreshDeviceConfig(deviceId: String, secretOverride: String? = null) {
         val device = _uiState.value.devices.firstOrNull { it.id == deviceId } ?: return
         val endpoint = device.lanEndpoint ?: return
-        val secret = device.localSecret ?: return
+        val secret = secretOverride?.takeIf { it.isNotBlank() } ?: device.localSecret ?: return
+        val effectiveDevice = if (device.localSecret == secret) device else device.copy(localSecret = secret)
 
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
-            repo.refreshLanStatus(device)
+            repo.refreshLanStatus(effectiveDevice)
             when (val nets = repo.localApi().getWifiNetworks(endpoint, secret)) {
                 is LocalCallResult.Success -> _uiState.update { it.copy(savedWifiNetworks = nets.value) }
                 is LocalCallResult.Unauthorized -> _uiState.update { it.copy(statusMessage = nets.message) }

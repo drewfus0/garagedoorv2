@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "deploy": "npm run build && rm -rf ../firebase/public && mkdir -p ../firebase/public && cp -a dist/. ../firebase/public/ && (cd ../firebase && npx -y firebase-tools@latest deploy --only hosting --project rainbowgarage-v2 --non-interactive)"
+    "deploy": "../scripts/deploy-web.sh --project rainbowgarage-v2"
   },
   "dependencies": {
     "firebase": "^11.4.0"

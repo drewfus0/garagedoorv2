@@ -24,6 +24,9 @@ public:
 
     void setFirebaseConnected(bool connected) { firebaseConnected_ = connected; }
     bool consumeOtaRequested();
+    bool consumeDoorStateChanged();
+    bool consumeMetaChanged();
+    bool consumeCloudCredentialsChanged();
 
 private:
     bool verifyHmac(const char *method, const char *path, const String &body);
@@ -51,6 +54,9 @@ private:
     DoorSensor *sensor_ = nullptr;
     bool firebaseConnected_ = false;
     bool otaRequested_ = false;
+    bool doorStateChanged_ = false;
+    bool metaChanged_ = false;
+    bool cloudCredentialsChanged_ = false;
 };
 
 #endif // GARAGEDOOR_LOCAL_API_H

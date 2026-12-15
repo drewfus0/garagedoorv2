@@ -104,10 +104,15 @@ void setup() {
                   cfg.deviceId.c_str(),
                   cfg.name.c_str(),
                   cfg.sensorInverted ? "true" : "false");
+#ifdef BENCH_PRINT_SECRETS
     Serial.printf("[boot] AP SSID=GarageDoor-%s AP Password=%s\n",
                   cfg.deviceId.c_str(),
                   cfg.apPassword.c_str());
     Serial.printf("[boot] localSecret=%s\n", cfg.localSecret.c_str());
+#else
+    Serial.printf("[boot] AP SSID=GarageDoor-%s (secrets redacted; build with -DBENCH_PRINT_SECRETS to print)\n",
+                  cfg.deviceId.c_str());
+#endif
     Serial.printf("[boot] freeHeap=%u\n", ESP.getFreeHeap());
 
     gWifi.begin(&gConfigStore);
@@ -136,6 +141,18 @@ void loop() {
     // 4. Local HMAC-authenticated JSON REST API.
     gLocalApi.setFirebaseConnected(gCloud.isConnected());
     gLocalApi.loop();
+
+    if (gLocalApi.consumeDoorStateChanged()) {
+        Serial.printf("[sensor] Door polarity updated -> %s\n",
+                      door_sensor_state_str(door_sensor_state(&gDoorSensor)));
+        gCloud.onDoorStateChanged();
+    }
+    if (gLocalApi.consumeMetaChanged()) {
+        gCloud.onMetaChanged();
+    }
+    if (gLocalApi.consumeCloudCredentialsChanged()) {
+        gCloud.onCredentialsChanged();
+    }
 
     // 5. Firebase Cloud sync (NTP + Email/Password auth + RTDB command stream).
     gCloud.loop();
