@@ -1,0 +1,17 @@
+# Notes for coding agents
+
+## Git workflow
+- This is a personal DIY project with a single owner; nobody else reviews or contributes.
+- Commit directly to `main` and push to `origin main`. No feature branches, no pull requests.
+- Keep commits small and focused with conventional prefixes (`fix(android):`, `feat:`, `docs:`, `chore:`).
+- Run the relevant test suites before pushing (see README "Prerequisites" and "Quickstart").
+
+## Local toolchain gotchas
+- Firebase emulators (rules tests) need JDK 25+; Gradle 8.13 (Android) only runs on JDK 17/21.
+  Keep JDK 25 on `PATH` and point `JAVA_HOME` at JDK 17/21. Details in README "Prerequisites".
+- `android/app/google-services.json` and `firmware/include/secrets.h` are gitignored and must never be committed.
+- `pio test -e native` needs a host `gcc` (MinGW-w64 on Windows).
+
+## Safety-critical code
+- The relay drives a real garage door. Never add retries or fallbacks that could send a second toggle
+  when the first may already have reached the device (see `LocalCallResult.Error.outcomeUnknown`).
