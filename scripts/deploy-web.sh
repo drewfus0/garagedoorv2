@@ -104,7 +104,7 @@ cp -a "${WEB_DIR}/dist/." "${HOSTING_PUBLIC}/"
 
 if [[ "$DEPLOY" == "true" ]]; then
   echo "==> Deploying Firebase Hosting to project '${PROJECT_ID}'..."
-  (cd "$FIREBASE_DIR" && npx -y firebase-tools@latest deploy --only hosting --project "$PROJECT_ID" --non-interactive)
+  (cd "$FIREBASE_DIR" && npx -y firebase-tools@16.0.0 deploy --only hosting --project "$PROJECT_ID" --non-interactive)
 else
   echo "==> Skipping Firebase Hosting deploy (--no-deploy)."
 fi

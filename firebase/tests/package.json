@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test database.rules.test.mjs",
-    "test:emulators": "npx -y firebase-tools@latest emulators:exec --config ../firebase.json --only database --project demo-garagedoor-v2 \"npm test\""
+    "test:emulators": "npx -y firebase-tools@16.0.0 emulators:exec --config ../firebase.json --only database --project demo-garagedoor-v2 \"npm test\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^6.0.0",

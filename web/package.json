@@ -10,10 +10,13 @@
     "deploy": "../scripts/deploy-web.sh --project rainbowgarage-v2"
   },
   "dependencies": {
-    "firebase": "^11.4.0"
+    "firebase": "^13.4.0"
   },
   "devDependencies": {
     "typescript": "^5.8.2",
     "vite": "^6.2.0"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "1.13.7"
   }
 }
