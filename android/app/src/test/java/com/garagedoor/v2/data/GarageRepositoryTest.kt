@@ -121,13 +121,36 @@ class GarageRepositoryTest {
 
     @Test
     fun fallsBackToCloudWhenLanUnreachable() = runTest {
-        val local = FakeLocalApi(toggleResult = LocalCallResult.Error("timeout"))
+        val local = FakeLocalApi(toggleResult = LocalCallResult.Error("Failed to connect"))
         val cloud = FakeCloudApi()
         val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
 
         val outcome = repo.toggleDoor(testDevice)
         assertEquals(ToggleOutcome.Success(ControlRoute.CLOUD_FIREBASE), outcome)
         assertEquals(1, local.toggleCalls)
+        assertEquals(1, cloud.sendCalls)
+    }
+
+    @Test
+    fun doesNotFallBackToCloudWhenLanToggleOutcomeUnknown() = runTest {
+        val local = FakeLocalApi(toggleResult = LocalCallResult.Error("read timeout", outcomeUnknown = true))
+        val cloud = FakeCloudApi()
+        val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
+
+        val outcome = repo.toggleDoor(testDevice)
+        assertTrue(outcome is ToggleOutcome.Unconfirmed)
+        assertEquals(1, local.toggleCalls)
+        assertEquals(0, cloud.sendCalls)
+    }
+
+    @Test
+    fun fallsBackToCloudWhenLanRejectsSignature() = runTest {
+        val local = FakeLocalApi(toggleResult = LocalCallResult.Unauthorized("HMAC authentication rejected"))
+        val cloud = FakeCloudApi()
+        val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
+
+        val outcome = repo.toggleDoor(testDevice)
+        assertEquals(ToggleOutcome.Success(ControlRoute.CLOUD_FIREBASE), outcome)
         assertEquals(1, cloud.sendCalls)
     }
 

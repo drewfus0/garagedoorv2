@@ -1,11 +1,15 @@
 package com.garagedoor.v2.local
 
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.util.concurrent.TimeUnit
 import org.junit.Before
 import org.junit.Test
 
@@ -83,6 +87,54 @@ class LocalApiClientTest {
         val result = client.toggle(endpoint, secret)
         assertTrue(result is LocalCallResult.Cooldown)
         assertEquals(2400L, (result as LocalCallResult.Cooldown).remainingMs)
+    }
+
+    @Test
+    fun toggleReadTimeoutAfterSendIsOutcomeUnknown() = runTest {
+        val fastClient = LocalApiClient(
+            httpClient = OkHttpClient.Builder().readTimeout(300, TimeUnit.MILLISECONDS).build()
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"nonce":"${"4".repeat(32)}","expiresInSec":15}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+
+        val result = fastClient.toggle(endpoint, secret)
+        assertTrue(result is LocalCallResult.Error)
+        assertTrue((result as LocalCallResult.Error).outcomeUnknown)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun toggleIsNeverSilentlyResentAfterDisconnect() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"nonce":"${"5".repeat(32)}","expiresInSec":15}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        // If OkHttp retried the POST, the device would reject the reused nonce with 401 and the caller
+        // would mistake it for a clean failure.
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
+
+        val result = client.toggle(endpoint, secret)
+        assertTrue(result is LocalCallResult.Error)
+        assertTrue((result as LocalCallResult.Error).outcomeUnknown)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun toggleMalformedSuccessBodyIsOutcomeUnknown() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"nonce":"${"6".repeat(32)}","expiresInSec":15}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
+
+        val result = client.toggle(endpoint, secret)
+        assertTrue(result is LocalCallResult.Error)
+        assertTrue((result as LocalCallResult.Error).outcomeUnknown)
+    }
+
+    @Test
+    fun toggleConnectFailureIsSafeToRetry() = runTest {
+        val deadEndpoint = LanEndpoint(host = server.hostName, port = server.port)
+        server.shutdown()
+
+        val result = client.toggle(deadEndpoint, secret)
+        assertTrue(result is LocalCallResult.Error)
+        assertFalse((result as LocalCallResult.Error).outcomeUnknown)
     }
 
     @Test

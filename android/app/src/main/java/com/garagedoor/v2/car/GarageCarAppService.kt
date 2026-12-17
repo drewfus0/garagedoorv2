@@ -158,6 +158,7 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
                 }
                 is ToggleOutcome.Cooldown -> "${device.name}: Cooling down"
                 is ToggleOutcome.Error -> "${device.name}: ${outcome.message}"
+                is ToggleOutcome.Unconfirmed -> "${device.name}: No confirmation, door may have moved"
             }
             CarToast.makeText(carContext, msg, CarToast.LENGTH_SHORT).show()
         }

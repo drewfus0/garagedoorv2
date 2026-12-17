@@ -128,7 +128,15 @@ class GarageRepository(
 
         // 1. Prefer direct LAN HMAC call when discovered on local WiFi with a known secret.
         if (endpoint != null && !secret.isNullOrBlank()) {
-            when (val lanResult = localApi.toggle(endpoint, secret)) {
+            val lanResult = localApi.toggle(endpoint, secret)
+            if (lanResult is LocalCallResult.Error && lanResult.outcomeUnknown) {
+                // The device may already have pulsed the relay. A cloud retry would press the
+                // button a second time and stop or reverse the door, so stop here.
+                return ToggleOutcome.Unconfirmed(
+                    "No confirmation from the door over LAN; it may have moved. Check the door before trying again."
+                )
+            }
+            when (lanResult) {
                 is LocalCallResult.Success -> return ToggleOutcome.Success(ControlRoute.LAN_DIRECT)
                 is LocalCallResult.Cooldown -> return ToggleOutcome.Cooldown(lanResult.remainingMs)
                 is LocalCallResult.Unauthorized, is LocalCallResult.Error -> {

@@ -420,6 +420,9 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                 is ToggleOutcome.Error -> {
                     _uiState.update { it.copy(statusMessage = "${device.name}: ${outcome.message}") }
                 }
+                is ToggleOutcome.Unconfirmed -> {
+                    _uiState.update { it.copy(statusMessage = "${device.name}: ${outcome.message}") }
+                }
             }
             delay(650L)
             _uiState.update {

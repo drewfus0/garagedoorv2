@@ -11,12 +11,18 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed class LocalCallResult<out T> {
     data class Success<T>(val value: T) : LocalCallResult<T>()
     data class Cooldown(val remainingMs: Long) : LocalCallResult<Nothing>()
     data class Unauthorized(val message: String) : LocalCallResult<Nothing>()
-    data class Error(val message: String) : LocalCallResult<Nothing>()
+    /**
+     * @param outcomeUnknown true when the signed request was (or may have been) sent to the device but no
+     * usable response came back (read timeout, connection reset, unparseable reply). For a toggle this
+     * means the relay may already have pulsed, so callers must NOT retry over another route.
+     */
+    data class Error(val message: String, val outcomeUnknown: Boolean = false) : LocalCallResult<Nothing>()
 }
 
 interface LocalGarageApi {
@@ -96,6 +102,9 @@ class LocalApiClient(
         if (secret.isBlank()) {
             return@withContext LocalCallResult.Unauthorized("Local secret is not configured")
         }
+        // Set once OkHttp has a live connection and starts writing the signed request. Network
+        // interceptors run only after connecting, so connect failures leave this false.
+        val requestDispatched = AtomicBoolean(false)
         try {
             val challenge = fetchChallenge(endpoint)
             val url = buildUrl(endpoint, pathSegments)
@@ -121,10 +130,29 @@ class LocalApiClient(
                 else -> throw IllegalArgumentException("Unsupported method $method")
             }
 
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            // Never let OkHttp silently resend a signed request: a resend after the device already acted
+            // would come back 401 (nonce consumed) and look like a clean failure.
+            val signedClient = httpClient.newBuilder()
+                .retryOnConnectionFailure(false)
+                .addNetworkInterceptor { chain ->
+                    requestDispatched.set(true)
+                    chain.proceed(chain.request())
+                }
+                .build()
+
+            signedClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 when (resp.code) {
-                    in 200..299 -> LocalCallResult.Success(parser(raw))
+                    in 200..299 -> {
+                        // The device acted; a malformed body must not be reported as a retryable failure.
+                        val parsed = runCatching { parser(raw) }.getOrElse {
+                            return@withContext LocalCallResult.Error(
+                                "Device accepted the request but sent an unreadable reply",
+                                outcomeUnknown = true
+                            )
+                        }
+                        LocalCallResult.Success(parsed)
+                    }
                     401 -> LocalCallResult.Unauthorized("HMAC authentication rejected")
                     429 -> {
                         val dto = runCatching { gson.fromJson(raw, ToggleResponseDto::class.java) }.getOrNull()
@@ -137,7 +165,14 @@ class LocalApiClient(
                 }
             }
         } catch (e: Exception) {
-            LocalCallResult.Error(e.message ?: "Local network error")
+            if (requestDispatched.get()) {
+                LocalCallResult.Error(
+                    "No reply from device (${e.message ?: e.javaClass.simpleName})",
+                    outcomeUnknown = true
+                )
+            } else {
+                LocalCallResult.Error(e.message ?: "Local network error")
+            }
         }
     }
 

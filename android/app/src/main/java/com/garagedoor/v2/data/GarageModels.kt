@@ -131,6 +131,9 @@ sealed class ToggleOutcome {
     data class Success(val route: ControlRoute) : ToggleOutcome()
     data class Cooldown(val remainingMs: Long) : ToggleOutcome()
     data class Error(val message: String) : ToggleOutcome()
+
+    /** The LAN toggle was sent but never confirmed; the door may have moved. Never auto-retried. */
+    data class Unconfirmed(val message: String) : ToggleOutcome()
 }
 
 sealed class CloudSyncState {
