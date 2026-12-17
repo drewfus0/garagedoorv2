@@ -355,7 +355,8 @@ void LocalApi::handleWifiScan() {
         return;
     }
 
-    relay_controller_tick(relay_, millis());
+    // Don't tick here: only loop()'s pin write may start a pulse timer. loop() ticks every pass,
+    // so is_energized() is current.
     if (relay_controller_is_energized(relay_)) {
         sendError(503, "relay_busy", "Cannot scan WiFi while relay pulse is active");
         return;

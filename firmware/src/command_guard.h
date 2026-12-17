@@ -17,7 +17,8 @@ typedef enum {
     CMD_ACTION_NONE = 0,
     CMD_ACTION_TOGGLE = 1,
     CMD_ACTION_OTA_UPDATE = 2,
-    CMD_ACTION_REBOOT = 3
+    CMD_ACTION_REBOOT = 3,
+    CMD_ACTION_ROTATE_SECRET = 4
 } CommandAction;
 
 typedef enum {

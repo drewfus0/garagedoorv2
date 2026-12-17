@@ -20,6 +20,7 @@ constexpr uint32_t STREAM_REOPEN_DELAY_MS = 50U;
 // Debounce toggle commandAcks so rapid taps (e.g. open -> stop -> reverse at ~1s cadence)
 // keep the SSE stream continuously open instead of tearing down TLS on every tap.
 constexpr uint32_t ACK_DEBOUNCE_MS = 2500U;
+constexpr uint32_t SECRET_RETRY_BACKOFF_MS = 30000U;
 
 CloudClient *gActiveCloudClient = nullptr;
 } // namespace
@@ -60,6 +61,9 @@ static void onFirebaseResult(AsyncResult &aResult) {
                       aResult.uid().c_str(),
                       aResult.error().message().c_str(),
                       aResult.error().code());
+        if (gActiveCloudClient != nullptr && aResult.uid() == "setSecret") {
+            gActiveCloudClient->onSecretPublishFailed();
+        }
     }
     if (aResult.available()) {
         RealtimeDatabaseResult &rtdb = aResult.to<RealtimeDatabaseResult>();
@@ -163,6 +167,12 @@ void CloudClient::onDoorStateChanged() {
 
 void CloudClient::onMetaChanged() {
     metaDirty_ = true;
+}
+
+void CloudClient::onSecretPublishFailed() {
+    secretDirty_ = true;
+    secretRetryAtMs_ = millis() + SECRET_RETRY_BACKOFF_MS;
+    Serial.println(F("[cloud] localSecret upload failed; retrying in 30 s"));
 }
 
 void CloudClient::onCredentialsChanged() {
@@ -332,7 +342,9 @@ void CloudClient::publishCommandAck(const String &cmdId, const char *status) {
     ackPending_ = true;
     ackQueuedAtMs_ = millis();
     // Flush OTA/reboot acks right away; debounce toggle/cooldown/stale acks to keep SSE hot.
-    ackImmediate_ = (strcmp(status, "ota_scheduled") == 0 || strcmp(status, "rebooting") == 0);
+    ackImmediate_ = (strcmp(status, "ota_scheduled") == 0 ||
+                     strcmp(status, "rebooting") == 0 ||
+                     strcmp(status, "secret_rotated") == 0);
 }
 
 void CloudClient::flushPendingWrites() {
@@ -360,6 +372,11 @@ void CloudClient::flushPendingWrites() {
     if (metaDirty_) {
         metaDirty_ = false;
         publishMeta();
+    }
+
+    if (secretDirty_ && (int32_t)(millis() - secretRetryAtMs_) >= 0) {
+        secretDirty_ = false;
+        publishLocalSecret();
     }
 
     if (stateDirty_) {
@@ -433,6 +450,18 @@ void CloudClient::handleCommandJson(const String &payload) {
         Serial.printf("[cloud] Scheduled OTA update command id=%s\n", cmdId.c_str());
         publishCommandAck(cmdId, "ota_scheduled");
         otaRequested_ = true;
+    } else if (action == CMD_ACTION_ROTATE_SECRET) {
+        if (store_->rotateLocalSecret()) {
+            // The local API reads the secret from the config on every request, so the old secret
+            // stops working immediately. No grace period: a revoked user must not keep access.
+            Serial.printf("[cloud] Rotated localSecret per command id=%s\n", cmdId.c_str());
+            secretDirty_ = true;
+            secretRetryAtMs_ = millis();
+            publishCommandAck(cmdId, "secret_rotated");
+        } else {
+            Serial.printf("[cloud] Failed to persist rotated localSecret (command id=%s)\n", cmdId.c_str());
+            publishCommandAck(cmdId, "error");
+        }
     } else if (action == CMD_ACTION_REBOOT) {
         Serial.printf("[cloud] Scheduled reboot command id=%s\n", cmdId.c_str());
         publishCommandAck(cmdId, "rebooting");
@@ -467,6 +496,8 @@ void CloudClient::loop() {
                 metaDirty_ = true;
             }
             stateDirty_ = true;
+            secretDirty_ = true;  // cheap insurance that RTDB holds the current localSecret
+            secretRetryAtMs_ = millis();
             Serial.printf("[cloud] WiFi STA reconnected (ip=%s); refreshing cloud state and SSE stream\n",
                           wifi_->currentIp().c_str());
         }
@@ -529,7 +560,9 @@ void CloudClient::loop() {
     // Toggle acks wait for ACK_DEBOUNCE_MS of quiet time so rapid taps keep SSE continuously open.
     bool ackReadyToFlush = ackPending_ &&
         (ackImmediate_ || (uint32_t)(nowMs - ackQueuedAtMs_) >= ACK_DEBOUNCE_MS);
-    if ((ackReadyToFlush || stateDirty_ || metaDirty_) && impl_->restClient.taskCount() == 0) {
+    bool secretReadyToFlush = secretDirty_ && (int32_t)(nowMs - secretRetryAtMs_) >= 0;
+    if ((ackReadyToFlush || stateDirty_ || metaDirty_ || secretReadyToFlush) &&
+        impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
         return;
     }

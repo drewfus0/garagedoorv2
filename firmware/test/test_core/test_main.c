@@ -21,6 +21,8 @@ static void test_relay_starts_deenergized_and_pulses_300ms(void) {
 
     TEST_ASSERT_TRUE(relay_controller_trigger(&r, 1000U));
     TEST_ASSERT_TRUE(relay_controller_is_energized(&r));
+    // First tick (the pin write in loop()) starts the pulse timer.
+    TEST_ASSERT_TRUE(relay_controller_tick(&r, 1000U));
     TEST_ASSERT_TRUE(relay_controller_tick(&r, 1299U));
     TEST_ASSERT_EQUAL_UINT32(301U, relay_controller_cooldown_remaining_ms(&r, 1299U));
 
@@ -35,6 +37,7 @@ static void test_relay_cooldown_blocks_rapid_double_tap(void) {
     relay_controller_init(&r, RELAY_DEFAULT_PULSE_MS, RELAY_DEFAULT_COOLDOWN_MS);
 
     TEST_ASSERT_TRUE(relay_controller_trigger(&r, 100U));
+    TEST_ASSERT_TRUE(relay_controller_tick(&r, 100U));
     // Double tap during pulse
     TEST_ASSERT_FALSE(relay_controller_trigger(&r, 200U));
     // Double tap during cooldown
@@ -55,10 +58,30 @@ static void test_relay_handles_millis_wraparound(void) {
 
     uint32_t start = 0xFFFFFF00U;
     TEST_ASSERT_TRUE(relay_controller_trigger(&r, start));
+    TEST_ASSERT_TRUE(relay_controller_tick(&r, start));
     TEST_ASSERT_TRUE(relay_controller_tick(&r, start + 299U));
     TEST_ASSERT_FALSE(relay_controller_tick(&r, start + 300U));
     TEST_ASSERT_FALSE(relay_controller_trigger(&r, start + 599U));
     TEST_ASSERT_TRUE(relay_controller_trigger(&r, start + 600U));
+}
+
+static void test_relay_pulse_full_length_when_pin_write_is_delayed(void) {
+    RelayController r;
+    relay_controller_init(&r, RELAY_DEFAULT_PULSE_MS, RELAY_DEFAULT_COOLDOWN_MS);
+
+    // Command arrives at t=1000 but loop() only reaches the pin write at t=1450
+    // (e.g. a slow TLS read after the SSE callback). The pulse must still last 300 ms.
+    TEST_ASSERT_TRUE(relay_controller_trigger(&r, 1000U));
+    TEST_ASSERT_TRUE(relay_controller_is_energized(&r));
+    TEST_ASSERT_EQUAL_UINT32(600U, relay_controller_cooldown_remaining_ms(&r, 1400U));
+
+    // A second trigger while armed is rejected and must not start the timer early.
+    TEST_ASSERT_FALSE(relay_controller_trigger(&r, 1400U));
+
+    TEST_ASSERT_TRUE(relay_controller_tick(&r, 1450U));
+    TEST_ASSERT_TRUE(relay_controller_tick(&r, 1749U));
+    TEST_ASSERT_FALSE(relay_controller_tick(&r, 1750U));
+    TEST_ASSERT_EQUAL_UINT32(300U, relay_controller_cooldown_remaining_ms(&r, 1750U));
 }
 
 // ---------- DoorSensor Tests ----------
@@ -220,6 +243,19 @@ static void test_hmac_ring_buffer_eviction(void) {
 
 // ---------- CommandGuard & OTA SemVer Tests ----------
 
+static void test_command_guard_parses_rotate_secret(void) {
+    const uint64_t now_ms = 1760000000000ULL;
+    CommandAction action = CMD_ACTION_NONE;
+
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_ROTATE_SECRET, command_guard_parse_action("rotate_secret"));
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_NONE, command_guard_parse_action("rotate"));
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_ACCEPT,
+        command_guard_evaluate("cmd-previous-0001", "cmd-rotate-00001", "rotate_secret",
+                               now_ms - 1000ULL, now_ms, COMMAND_MAX_AGE_MS, &action));
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_ROTATE_SECRET, action);
+}
+
 static void test_command_guard_accepts_fresh_and_rejects_replay_and_stale(void) {
     const uint64_t now_ms = 1760000000000ULL;
     CommandAction action = CMD_ACTION_NONE;
@@ -318,12 +354,14 @@ int main(void) {
     RUN_TEST(test_relay_starts_deenergized_and_pulses_300ms);
     RUN_TEST(test_relay_cooldown_blocks_rapid_double_tap);
     RUN_TEST(test_relay_handles_millis_wraparound);
+    RUN_TEST(test_relay_pulse_full_length_when_pin_write_is_delayed);
     RUN_TEST(test_door_sensor_debounce_and_transitions);
     RUN_TEST(test_door_sensor_polarity_inversion_and_wraparound);
     RUN_TEST(test_hmac_sha256_rfc4231_vectors);
     RUN_TEST(test_hmac_challenge_response_single_use_and_expiry);
     RUN_TEST(test_hmac_ring_buffer_eviction);
     RUN_TEST(test_command_guard_accepts_fresh_and_rejects_replay_and_stale);
+    RUN_TEST(test_command_guard_parses_rotate_secret);
     RUN_TEST(test_ota_semver_and_manifest_validation);
     return UNITY_END();
 }

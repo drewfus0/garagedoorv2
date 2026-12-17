@@ -22,19 +22,25 @@ typedef struct {
     uint32_t pulse_ms;
     uint32_t cooldown_ms;
     uint32_t state_started_ms;
+    // True once the current pulse's timer has started. A trigger only arms the pulse; the
+    // timer starts on the first tick, which is the same call that drives GPIO5 HIGH. This keeps
+    // the full pulse length even when other work runs between trigger and the pin write.
+    bool pulse_timer_started;
 } RelayController;
 
 void relay_controller_init(RelayController *ctrl, uint32_t pulse_ms, uint32_t cooldown_ms);
 
-// Attempts to start a relay pulse at `now_ms`.
-// Returns true if pulse started, false if already pulsing or in cooldown.
+// Arms a relay pulse. The pulse timer starts on the next relay_controller_tick(), so the
+// caller that drives the pin must tick promptly. is_energized() is true from the trigger on.
+// Returns true if armed, false if already pulsing (or armed) or in cooldown.
 bool relay_controller_trigger(RelayController *ctrl, uint32_t now_ms);
 
-// Advances the state machine to `now_ms`.
+// Advances the state machine to `now_ms` (starting the timer of a freshly armed pulse).
 // Returns true if the relay output should currently be energized (HIGH).
+// Only the code that writes the relay pin should call this.
 bool relay_controller_tick(RelayController *ctrl, uint32_t now_ms);
 
-// Returns true iff the relay is currently in RELAY_STATE_PULSING.
+// Returns true iff a pulse is armed or in progress (RELAY_STATE_PULSING).
 bool relay_controller_is_energized(const RelayController *ctrl);
 
 // Returns remaining milliseconds until the next trigger is permitted (0 when idle).

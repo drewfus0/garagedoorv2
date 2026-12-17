@@ -261,6 +261,22 @@ bool ConfigStore::save() {
     return true;
 }
 
+bool ConfigStore::rotateLocalSecret() {
+    uint8_t raw[HMAC_SECRET_BYTES];
+    fillRandomBytes(raw, sizeof(raw));
+    char hex[HMAC_SECRET_HEX_LEN + 1];
+    hmac_bytes_to_hex(raw, sizeof(raw), hex);
+    memset(raw, 0, sizeof(raw));
+
+    String previous = config_.localSecret;
+    config_.localSecret = String(hex);
+    if (!save()) {
+        config_.localSecret = previous;
+        return false;
+    }
+    return true;
+}
+
 bool ConfigStore::saveLastHandledCommandId(const String &cmdId) {
     config_.lastHandledCommandId = cmdId;
     if (!mounted_) {

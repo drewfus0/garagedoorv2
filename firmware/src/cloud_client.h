@@ -41,6 +41,9 @@ public:
     bool consumeOtaRequested();
     bool consumeRebootRequested();
 
+    // Called from the Firebase result callback when the localSecret upload fails; schedules a retry.
+    void onSecretPublishFailed();
+
 private:
     bool hasCredentials() const;
     void startFirebase();
@@ -71,6 +74,9 @@ private:
     bool stopped_ = false;
     bool stateDirty_ = false;
     bool metaDirty_ = false;
+    // localSecret must reach RTDB after a rotation, or remaining users keep a stale secret.
+    bool secretDirty_ = false;
+    uint32_t secretRetryAtMs_ = 0;
     bool wasStaConnected_ = false;
     String lastPublishedIp_;
     bool ackPending_ = false;

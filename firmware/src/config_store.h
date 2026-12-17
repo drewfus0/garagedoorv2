@@ -39,6 +39,9 @@ public:
     bool save();
     // Lightweight persistence for lastHandledCommandId without re-serializing /config.json.
     bool saveLastHandledCommandId(const String &cmdId);
+    // Generates a new random localSecret and persists it. On save failure the previous secret is
+    // restored in memory so the device never runs with a secret that is not on flash.
+    bool rotateLocalSecret();
 
     DeviceConfig &config() { return config_; }
     const DeviceConfig &config() const { return config_; }

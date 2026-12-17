@@ -12,6 +12,7 @@ enum class OtaResult {
     MANIFEST_ERROR,
     DOWNLOAD_ERROR,
     HASH_MISMATCH,
+    SIGNATURE_INVALID,
     FLASH_ERROR
 };
 

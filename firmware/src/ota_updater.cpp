@@ -10,6 +10,7 @@
 
 #include "command_guard.h"
 #include "hmac_auth.h"
+#include "ota_signing_key.h"
 #include "pins.h"
 #include "version.h"
 
@@ -27,6 +28,12 @@ constexpr uint32_t OTA_STREAM_TIMEOUT_MS = 15000U;
 constexpr uint32_t OTA_RANGE_SLICE_BYTES = 2048U;
 constexpr size_t OTA_READ_BUF_BYTES = 512U;
 constexpr uint8_t OTA_CHUNK_MAX_RETRIES = 3U;
+
+// Clears Update's signature hooks on every exit path so it never keeps pointers to the
+// stack-allocated hash/verifier after checkAndUpdate() returns.
+struct UpdateSignatureGuard {
+    ~UpdateSignatureGuard() { Update.installSignature(nullptr, nullptr); }
+};
 
 String normalizeBaseUrl(const char *raw) {
     String url(raw ? raw : "");
@@ -51,6 +58,7 @@ const char *OtaUpdater::resultStr(OtaResult res) {
         case OtaResult::MANIFEST_ERROR:    return "manifest_error";
         case OtaResult::DOWNLOAD_ERROR:    return "download_error";
         case OtaResult::HASH_MISMATCH:     return "hash_mismatch";
+        case OtaResult::SIGNATURE_INVALID: return "signature_invalid";
         case OtaResult::FLASH_ERROR:       return "flash_error";
         default:                           return "unknown";
     }
@@ -83,6 +91,21 @@ OtaResult OtaUpdater::checkAndUpdate() {
         Serial.println(F("[ota] Failed to allocate 2 KB slice buffer"));
         return OtaResult::FLASH_ERROR;
     }
+
+    // Parse the pinned RSA public key (PEM kept in flash, copied to heap only for this attempt).
+    // Every image must carry a valid signature from the release key; Update.end() verifies it
+    // over the whole image before marking it bootable.
+    std::unique_ptr<BearSSL::PublicKey> signingKey;
+    {
+        String pem(FPSTR(OTA_SIGNING_PUBLIC_KEY_PEM));
+        signingKey.reset(new (std::nothrow) BearSSL::PublicKey(pem.c_str()));
+    }
+    if (!signingKey || !signingKey->isRSA()) {
+        Serial.println(F("[ota] Aborted: OTA signing public key failed to parse"));
+        return OtaResult::NOT_CONFIGURED;
+    }
+    BearSSL::HashSHA256 signingHash;
+    BearSSL::SigningVerifier signingVerifier(signingKey.get());
 
     BearSSL::WiFiClientSecure client;
     client.setTrustAnchors(trustAnchors_);
@@ -152,6 +175,8 @@ OtaResult OtaUpdater::checkAndUpdate() {
                   expectedSize,
                   binUrl.c_str());
 
+    UpdateSignatureGuard signatureGuard;
+    Update.installSignature(&signingHash, &signingVerifier);
     if (!Update.begin(expectedSize, U_FLASH)) {
         Serial.printf("[ota] Update.begin failed: error=%u\n", Update.getError());
         return OtaResult::FLASH_ERROR;
@@ -299,9 +324,15 @@ OtaResult OtaUpdater::checkAndUpdate() {
         return OtaResult::HASH_MISMATCH;
     }
 
-    Serial.printf("[ota] SHA-256 verified (%s). Finalizing flash...\n", computedHex);
+    Serial.printf("[ota] SHA-256 verified (%s). Verifying signature and finalizing flash...\n", computedHex);
     if (!Update.end(true) || !Update.isFinished()) {
-        Serial.printf("[ota] Update.end failed: error=%u\n", Update.getError());
+        uint8_t updErr = Update.getError();
+        if (updErr == UPDATE_ERROR_SIGN) {
+            Serial.println(F("[ota] SIGNATURE INVALID: image not signed by the release key. ABORTING!"));
+            digitalWrite(PIN_STATUS_LED, STATUS_LED_OFF);
+            return OtaResult::SIGNATURE_INVALID;
+        }
+        Serial.printf("[ota] Update.end failed: error=%u\n", updErr);
         return OtaResult::FLASH_ERROR;
     }
 
