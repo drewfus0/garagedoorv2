@@ -19,7 +19,8 @@ enum class DoorState {
 enum class DeviceAction(val wireValue: String) {
     TOGGLE("toggle"),
     OTA_UPDATE("ota_update"),
-    REBOOT("reboot")
+    REBOOT("reboot"),
+    ROTATE_SECRET("rotate_secret")
 }
 
 enum class ControlRoute {

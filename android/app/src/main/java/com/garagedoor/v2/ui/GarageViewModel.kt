@@ -12,6 +12,7 @@ import com.garagedoor.v2.data.DeviceAccessLevel
 import com.garagedoor.v2.data.DeviceAction
 import com.garagedoor.v2.data.DeviceDirectoryEntry
 import com.garagedoor.v2.data.GarageDevice
+import com.garagedoor.v2.data.SecretRotation
 import com.garagedoor.v2.data.SelfAccessState
 import com.garagedoor.v2.data.ToggleOutcome
 import com.garagedoor.v2.data.UserAccessRecord
@@ -90,6 +91,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             selfAccessFlow.collect { access ->
+                pruneSecretsForAccess(access)
                 _uiState.update { state ->
                     val canManage = (access as? SelfAccessState.Allowed)?.access?.canManageAnyUsers == true
                     state.copy(
@@ -203,7 +205,47 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(offlineLanMode = false, selectedConfigDeviceId = null) }
     }
 
+    /**
+     * Drops cloud-synced LAN secrets the signed-in user may no longer read (access revoked or
+     * lowered below ota_reboot). Admins can read every secret, so nothing is pruned for them.
+     */
+    private fun pruneSecretsForAccess(access: SelfAccessState) {
+        when (access) {
+            is SelfAccessState.Allowed -> if (!access.access.isAdmin) {
+                repo.pruneCloudSecrets(SecretRotation.secretHolderDeviceIds(access.access, emptyList()))
+            }
+            // Only when actually signed in: a signed-out emission is handled by signOut().
+            is SelfAccessState.NotAllowlisted -> if (authRepo.currentUser != null) {
+                repo.pruneCloudSecrets(emptySet())
+            }
+            is SelfAccessState.Loading, is SelfAccessState.Error -> Unit
+        }
+    }
+
+    /**
+     * After a user's access is reduced, sends rotate_secret to every device whose secret they could
+     * read before but not after, so any copy they kept stops working. Returns a status suffix.
+     */
+    private suspend fun rotateSecretsAfterAccessChange(
+        before: UserAccessRecord?,
+        after: UserAccessRecord?
+    ): String {
+        if (before == null) return ""
+        val state = _uiState.value
+        val allIds = (state.devices.map { it.id } + state.deviceDirectory.map { it.id }).toSet()
+        val ids = SecretRotation.devicesNeedingRotation(before, after, allIds)
+        if (ids.isEmpty()) return ""
+        val failed = ids.filter { firebaseSource.sendCommand(it, DeviceAction.ROTATE_SECRET).isFailure }
+        return if (failed.isEmpty()) {
+            " · LAN secret rotation sent to ${ids.size} door${if (ids.size == 1) "" else "s"}"
+        } else {
+            " · LAN secret rotation FAILED on ${failed.joinToString()}; use Rotate Secret on those doors"
+        }
+    }
+
     fun signOut() {
+        // Remove every stored LAN secret so a signed-out phone (or Android Auto) keeps no door access.
+        repo.clearAllSecrets()
         authRepo.signOut()
         _uiState.update {
             it.copy(
@@ -281,11 +323,17 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _uiState.update { it.copy(isUserActionBusy = true) }
             val res = firebaseSource.approveAccessRequest(req, role, deviceGrants, existingUser)
+            val rotation = if (res.isSuccess && existingUser != null) {
+                rotateSecretsAfterAccessChange(
+                    existingUser,
+                    SecretRotation.afterGrantEdit(existingUser, role, deviceGrants, removeOnNone = false)
+                )
+            } else ""
             _uiState.update {
                 it.copy(
                     isUserActionBusy = false,
                     statusMessage = res.fold(
-                        onSuccess = { "Approved ${req.displayName.ifBlank { req.email }}" },
+                        onSuccess = { "Approved ${req.displayName.ifBlank { req.email }}$rotation" },
                         onFailure = { e -> e.localizedMessage ?: "Approval failed" }
                     )
                 )
@@ -327,11 +375,17 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                 deviceGrants = deviceGrants,
                 existingUser = existing
             )
+            val rotation = if (res.isSuccess && existing != null) {
+                rotateSecretsAfterAccessChange(
+                    existing,
+                    SecretRotation.afterGrantEdit(existing, role, deviceGrants, removeOnNone = true)
+                )
+            } else ""
             _uiState.update {
                 it.copy(
                     isUserActionBusy = false,
                     statusMessage = res.fold(
-                        onSuccess = { "Saved user access" },
+                        onSuccess = { "Saved user access$rotation" },
                         onFailure = { e -> e.localizedMessage ?: "Failed to save user" }
                     )
                 )
@@ -340,14 +394,18 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateUserRole(targetUid: String, newRole: UserRole) {
+        val before = _uiState.value.allUsers.firstOrNull { it.uid == targetUid }
         viewModelScope.launch {
             _uiState.update { it.copy(isUserActionBusy = true) }
             val res = firebaseSource.updateUserRole(targetUid, newRole)
+            val rotation = if (res.isSuccess) {
+                rotateSecretsAfterAccessChange(before, before?.copy(role = newRole))
+            } else ""
             _uiState.update {
                 it.copy(
                     isUserActionBusy = false,
                     statusMessage = res.fold(
-                        onSuccess = { "Updated role to ${newRole.wireValue}" },
+                        onSuccess = { "Updated role to ${newRole.wireValue}$rotation" },
                         onFailure = { e -> e.localizedMessage ?: "Role update failed" }
                     )
                 )
@@ -360,6 +418,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         deviceId: String,
         level: DeviceAccessLevel
     ) {
+        val before = _uiState.value.allUsers.firstOrNull { it.uid == targetUid }
         viewModelScope.launch {
             _uiState.update { it.copy(isUserActionBusy = true) }
             val res = firebaseSource.updateUserDeviceLevel(
@@ -367,11 +426,19 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                 deviceId = deviceId,
                 level = level
             )
+            val rotation = if (res.isSuccess) {
+                rotateSecretsAfterAccessChange(
+                    before,
+                    before?.copy(
+                        devices = SecretRotation.applyGrants(before.devices, mapOf(deviceId to level), removeOnNone = true)
+                    )
+                )
+            } else ""
             _uiState.update {
                 it.copy(
                     isUserActionBusy = false,
                     statusMessage = res.fold(
-                        onSuccess = { "Updated access level to ${level.label}" },
+                        onSuccess = { "Updated access level to ${level.label}$rotation" },
                         onFailure = { e -> e.localizedMessage ?: "Permission update failed" }
                     )
                 )
@@ -380,14 +447,16 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removeUser(targetUid: String) {
+        val before = _uiState.value.allUsers.firstOrNull { it.uid == targetUid }
         viewModelScope.launch {
             _uiState.update { it.copy(isUserActionBusy = true) }
             val res = firebaseSource.removeUser(targetUid)
+            val rotation = if (res.isSuccess) rotateSecretsAfterAccessChange(before, null) else ""
             _uiState.update {
                 it.copy(
                     isUserActionBusy = false,
                     statusMessage = res.fold(
-                        onSuccess = { "User removed" },
+                        onSuccess = { "User removed$rotation" },
                         onFailure = { e -> e.localizedMessage ?: "Failed to remove user" }
                     )
                 )

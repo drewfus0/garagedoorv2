@@ -137,10 +137,10 @@
 
         "command": {
           ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
-          ".write": "auth != null && newData.exists() && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (newData.child('action').val() === 'toggle' && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')) || ((newData.child('action').val() === 'ota_update' || newData.child('action').val() === 'reboot') && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')))",
+          ".write": "auth != null && newData.exists() && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (newData.child('action').val() === 'toggle' && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')) || ((newData.child('action').val() === 'ota_update' || newData.child('action').val() === 'reboot') && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')) || (newData.child('action').val() === 'rotate_secret' && root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users'))",
           ".validate": "newData.hasChildren(['id', 'action', 'requestedAtMs', 'requestedBy'])",
           "id": { ".validate": "newData.isString() && newData.val().length >= 8 && newData.val().length <= 64" },
-          "action": { ".validate": "newData.val() === 'toggle' || newData.val() === 'ota_update' || newData.val() === 'reboot'" },
+          "action": { ".validate": "newData.val() === 'toggle' || newData.val() === 'ota_update' || newData.val() === 'reboot' || newData.val() === 'rotate_secret'" },
           "requestedAtMs": { ".validate": "newData.val() === now" },
           "requestedBy": { ".validate": "newData.val() === auth.uid" },
           "$other": { ".validate": false }
@@ -151,7 +151,7 @@
           ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId && newData.exists()",
           ".validate": "newData.hasChildren(['id', 'status', 'handledAtSec'])",
           "id": { ".validate": "newData.isString() && newData.val().length >= 8 && newData.val().length <= 64" },
-          "status": { ".validate": "newData.val() === 'executed' || newData.val() === 'ignored_duplicate' || newData.val() === 'ignored_stale' || newData.val() === 'cooldown' || newData.val() === 'ota_scheduled' || newData.val() === 'rebooting' || newData.val() === 'error'" },
+          "status": { ".validate": "newData.val() === 'executed' || newData.val() === 'ignored_duplicate' || newData.val() === 'ignored_stale' || newData.val() === 'cooldown' || newData.val() === 'ota_scheduled' || newData.val() === 'rebooting' || newData.val() === 'secret_rotated' || newData.val() === 'error'" },
           "handledAtSec": { ".validate": "newData.isNumber()" },
           "$other": { ".validate": false }
         },

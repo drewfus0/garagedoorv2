@@ -1,5 +1,6 @@
 import type { DeviceAction, DeviceRecord } from "./devices";
 import {
+  canManageUsersLevel,
   canOtaRebootLevel,
   canToggleLevel,
   DEVICE_ACCESS_LEVELS,
@@ -91,6 +92,7 @@ interface DeviceCardHandle {
   secondaryWrap: HTMLElement;
   otaBtn: HTMLButtonElement;
   rebootBtn: HTMLButtonElement;
+  rotateBtn: HTMLButtonElement;
   copyBtn: HTMLButtonElement;
   deviceId: string;
   deviceName: string;
@@ -148,10 +150,12 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   otaBtn.type = "button";
   const rebootBtn = el("button", "btn btn-secondary btn-sm", "Reboot");
   rebootBtn.type = "button";
+  const rotateBtn = el("button", "btn btn-secondary btn-sm", "Rotate Local Secret");
+  rotateBtn.type = "button";
   const copyBtn = el("button", "btn btn-secondary btn-sm", "Copy Local Secret");
   copyBtn.type = "button";
 
-  secondaryWrap.append(otaBtn, rebootBtn, copyBtn);
+  secondaryWrap.append(otaBtn, rebootBtn, rotateBtn, copyBtn);
   actionsWrap.append(toggleBtn, secondaryWrap);
   card.append(top, doorBannerEl, dl, actionsWrap);
 
@@ -173,6 +177,7 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
     secondaryWrap,
     otaBtn,
     rebootBtn,
+    rotateBtn,
     copyBtn,
     deviceId,
     deviceName: `Garage ${deviceId}`,
@@ -190,6 +195,9 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   });
   rebootBtn.addEventListener("click", () => {
     handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "reboot");
+  });
+  rotateBtn.addEventListener("click", () => {
+    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "rotate_secret");
   });
   copyBtn.addEventListener("click", () => {
     if (handle.localSecret) {
@@ -277,6 +285,7 @@ function patchDeviceCard(
   const showCopy = Boolean(device.localSecret);
   handle.otaBtn.hidden = !showOtaReboot;
   handle.rebootBtn.hidden = !showOtaReboot;
+  handle.rotateBtn.hidden = !canManageUsersLevel(device.accessLevel);
   handle.copyBtn.hidden = !showCopy;
   handle.secondaryWrap.hidden = !showOtaReboot && !showCopy;
   handle.actionsWrap.hidden = !showToggle && handle.secondaryWrap.hidden;

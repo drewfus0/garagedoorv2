@@ -18,10 +18,12 @@ import {
   renderUsersView,
 } from "./ui";
 import {
+  applyDeviceGrants,
   approveAccessRequest,
   cancelAccessRequest,
   canManageUsersLevel,
   denyAccessRequest,
+  devicesNeedingSecretRotation,
   DEVICE_ACCESS_LEVELS,
   getManagedDeviceIds,
   removeUser,
@@ -388,6 +390,14 @@ function rerenderUsersView(): void {
         try {
           await approveAccessRequest(actor.uid, req, role, grants, existingUser);
           showStatus(`Approved ${req.displayName || req.email || req.uid}.`);
+          if (existingUser) {
+            // Approving never removes grants ("none" is skipped) but can lower a level.
+            const applied = Object.fromEntries(Object.entries(grants).filter(([, lvl]) => lvl !== "none"));
+            await rotateSecretsAfterAccessChange(existingUser, {
+              role: role === "admin" ? "admin" : existingUser.role,
+              devices: role === "admin" ? existingUser.devices : applyDeviceGrants(existingUser.devices, applied),
+            });
+          }
         } catch (err) {
           showStatus(`Approval failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -418,6 +428,7 @@ function rerenderUsersView(): void {
         try {
           await updateUserRole(user.uid, newRole);
           showStatus(`Updated role to ${newRole}.`);
+          await rotateSecretsAfterAccessChange(user, { role: newRole, devices: user.devices });
         } catch (err) {
           showStatus(`Role update failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -426,6 +437,10 @@ function rerenderUsersView(): void {
         try {
           await updateUserDeviceLevel(user.uid, deviceId, level);
           showStatus(`Updated access level for ${user.displayName || user.email || user.uid}.`);
+          await rotateSecretsAfterAccessChange(user, {
+            role: user.role,
+            devices: applyDeviceGrants(user.devices, { [deviceId]: level }),
+          });
         } catch (err) {
           showStatus(`Permission update failed: ${err instanceof Error ? err.message : String(err)}`);
           rerenderUsersView();
@@ -441,12 +456,46 @@ function rerenderUsersView(): void {
         try {
           await removeUser(user.uid);
           showStatus("User removed.");
+          await rotateSecretsAfterAccessChange(user, null);
         } catch (err) {
           showStatus(`Remove failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       },
     }
   );
+}
+
+/**
+ * After a user's access is reduced, rotates the LAN secret on every device whose secret they
+ * could read before but not any more, so a copy they kept stops working. Remaining users'
+ * apps receive the new secret through their existing RTDB listeners.
+ */
+async function rotateSecretsAfterAccessChange(
+  before: UserAccessRecord,
+  after: Pick<UserAccessRecord, "role" | "devices"> | null
+): Promise<void> {
+  if (!currentUser) return;
+  const allDeviceIds = new Set([...latestDevices.map((d) => d.id), ...latestDirectory.map((d) => d.id)]);
+  const deviceIds = devicesNeedingSecretRotation(before, after, allDeviceIds);
+  if (deviceIds.length === 0) return;
+
+  const failed: string[] = [];
+  for (const deviceId of deviceIds) {
+    try {
+      await sendDeviceCommand(deviceId, "rotate_secret", currentUser.uid);
+    } catch {
+      failed.push(deviceId);
+    }
+  }
+  if (failed.length > 0) {
+    showStatus(
+      `Access updated, but rotating the LAN secret failed on: ${failed.join(", ")}. Use "Rotate Local Secret" on those doors.`
+    );
+  } else {
+    showStatus(
+      `Access updated. LAN secret rotation sent to ${deviceIds.length} door${deviceIds.length === 1 ? "" : "s"}; check each card's Last Ack for "secret_rotated".`
+    );
+  }
 }
 
 async function handleConfirmedAction(
@@ -456,20 +505,36 @@ async function handleConfirmedAction(
 ): Promise<void> {
   if (!currentUser) return;
 
-  const isOta = action === "ota_update";
-  const confirmed = await openConfirmDialog(confirmDialog, confirmTitle, confirmMessage, confirmSubmitBtn, {
-    title: isOta ? `Check OTA update for ${deviceName}?` : `Reboot ${deviceName}?`,
-    message: isOta
-      ? "The device will check Firebase Hosting for a newer SHA-256 verified firmware image and restart only if a valid newer build is available."
-      : "The ESP8266 will restart cleanly while keeping the garage relay de-energized.",
-    confirmLabel: isOta ? "Check & Update" : "Reboot Device",
-  });
+  const dialogs: Record<Exclude<DeviceAction, "toggle">, { title: string; message: string; confirmLabel: string; sent: string }> = {
+    ota_update: {
+      title: `Check OTA update for ${deviceName}?`,
+      message:
+        "The device will check Firebase Hosting for a newer firmware image and install it only if its SHA-256 and release signature are valid.",
+      confirmLabel: "Check & Update",
+      sent: `OTA check requested for ${deviceName}.`,
+    },
+    reboot: {
+      title: `Reboot ${deviceName}?`,
+      message: "The ESP8266 will restart cleanly while keeping the garage relay de-energized.",
+      confirmLabel: "Reboot Device",
+      sent: `Reboot command sent to ${deviceName}.`,
+    },
+    rotate_secret: {
+      title: `Rotate the LAN secret for ${deviceName}?`,
+      message:
+        "The device generates a new local secret and the old one stops working immediately. Apps of users who still have access pick up the new one automatically; the device's own web page needs it pasted again.",
+      confirmLabel: "Rotate Secret",
+      sent: `Secret rotation requested for ${deviceName}.`,
+    },
+  };
+  const dialog = dialogs[action];
+  const confirmed = await openConfirmDialog(confirmDialog, confirmTitle, confirmMessage, confirmSubmitBtn, dialog);
 
   if (!confirmed) return;
 
   try {
     await sendDeviceCommand(deviceId, action, currentUser.uid);
-    showStatus(isOta ? `OTA check requested for ${deviceName}.` : `Reboot command sent to ${deviceName}.`);
+    showStatus(dialog.sent);
   } catch (err) {
     showStatus(`Command failed: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -488,7 +553,7 @@ function enterNotAllowlistedState(user: User): void {
     displayName: user.displayName || user.email || "Owner",
   });
   allowlistCliEl.textContent =
-    `npx -y firebase-tools@latest database:set /accessControl/users/${user.uid} --data '${bootstrapJson}' --project ${projectId} --force`;
+    `npx -y firebase-tools@16.0.0 database:set /accessControl/users/${user.uid} --data '${bootstrapJson}' --project ${projectId} --force`;
 
   if (!reqDisplayNameInput.value) {
     reqDisplayNameInput.value = user.displayName || user.email || "";
@@ -847,6 +912,12 @@ addUserForm.addEventListener("submit", async (event) => {
     addUserDevicesFieldset.hidden = false;
     refreshAddUserFormOptions();
     showStatus(`Saved access for ${uid}.`);
+    if (existing) {
+      await rotateSecretsAfterAccessChange(existing, {
+        role: role === "admin" ? "admin" : existing.role,
+        devices: role === "admin" ? existing.devices : applyDeviceGrants(existing.devices, grants),
+      });
+    }
   } catch (err) {
     showInlineError(addUserErrorEl, err instanceof Error ? err.message : "Failed to save user.");
   } finally {

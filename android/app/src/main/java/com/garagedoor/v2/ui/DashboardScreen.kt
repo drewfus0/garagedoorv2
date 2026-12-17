@@ -81,25 +81,33 @@ fun DashboardScreen(
     }
 
     pendingConfirm?.let { (device, action) ->
-        val isOta = action == DeviceAction.OTA_UPDATE
+        val (title, message, confirmLabel) = when (action) {
+            DeviceAction.OTA_UPDATE -> Triple(
+                "Check OTA Update?",
+                "The controller downloads a newer firmware image over HTTPS and installs it only if its SHA-256 and release signature are valid.",
+                "Check & Update"
+            )
+            DeviceAction.ROTATE_SECRET -> Triple(
+                "Rotate LAN secret for ${device.name}?",
+                "The controller generates a new local secret and the old one stops working immediately. Apps of users who still have access pick up the new one automatically.",
+                "Rotate Secret"
+            )
+            else -> Triple(
+                "Reboot ${device.name}?",
+                "The ESP8266 will restart cleanly with the garage relay de-energized.",
+                "Reboot"
+            )
+        }
         AlertDialog(
             onDismissRequest = { pendingConfirm = null },
-            title = { Text(if (isOta) "Check OTA Update?" else "Reboot ${device.name}?") },
-            text = {
-                Text(
-                    if (isOta) {
-                        "The controller will verify a newer SHA-256 signed firmware image over HTTPS and reboot only if valid."
-                    } else {
-                        "The ESP8266 will restart cleanly with the garage relay de-energized."
-                    }
-                )
-            },
+            title = { Text(title) },
+            text = { Text(message) },
             confirmButton = {
                 Button(onClick = {
                     pendingConfirm = null
                     onCloudAction(device, action)
                 }) {
-                    Text(if (isOta) "Check & Update" else "Reboot")
+                    Text(confirmLabel)
                 }
             },
             dismissButton = {
@@ -299,6 +307,7 @@ fun DashboardScreen(
                         onToggle = { onToggle(device) },
                         onRequestOta = { pendingConfirm = device to DeviceAction.OTA_UPDATE },
                         onRequestReboot = { pendingConfirm = device to DeviceAction.REBOOT },
+                        onRequestRotateSecret = { pendingConfirm = device to DeviceAction.ROTATE_SECRET },
                         onOpenConfig = { onOpenConfig(device.id) }
                     )
                 }
@@ -317,6 +326,7 @@ private fun DeviceCard(
     onToggle: () -> Unit,
     onRequestOta: () -> Unit,
     onRequestReboot: () -> Unit,
+    onRequestRotateSecret: () -> Unit,
     onOpenConfig: () -> Unit
 ) {
     val canToggle = offlineLanMode || device.accessLevel.canToggle
@@ -446,6 +456,16 @@ private fun DeviceCard(
                             Text("Reboot")
                         }
                     }
+                }
+            }
+
+            if (allowCloudActions && device.accessLevel.canManageUsers) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onRequestRotateSecret,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Rotate LAN Secret")
                 }
             }
         }

@@ -3,7 +3,7 @@ import { db } from "./firebase";
 import { canOtaRebootLevel, type CurrentUserAccess, type DeviceAccessLevel } from "./users";
 
 export type DoorState = "open" | "closed" | "unknown";
-export type DeviceAction = "toggle" | "ota_update" | "reboot";
+export type DeviceAction = "toggle" | "ota_update" | "reboot" | "rotate_secret";
 
 export interface DeviceMeta {
   name?: string;

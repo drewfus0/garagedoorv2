@@ -13,17 +13,38 @@ import kotlinx.coroutines.flow.update
 
 interface LocalSecretStore {
     fun getSecret(deviceId: String): String?
+    /** Saves a secret the user typed in. Clears any cloud-synced mark for the device. */
     fun saveSecret(deviceId: String, secret: String)
+    /** Saves a secret received from RTDB and marks it cloud-synced (removed when access is lost). */
+    fun saveCloudSecret(deviceId: String, secret: String)
     fun allSecrets(): Map<String, String>
+    fun cloudSyncedIds(): Set<String>
+    fun removeSecret(deviceId: String)
+    fun clearAll()
 }
 
 class InMemorySecretStore : LocalSecretStore {
     private val map = mutableMapOf<String, String>()
+    private val cloudIds = mutableSetOf<String>()
     override fun getSecret(deviceId: String): String? = map[deviceId]
     override fun saveSecret(deviceId: String, secret: String) {
         map[deviceId] = secret
+        cloudIds.remove(deviceId)
+    }
+    override fun saveCloudSecret(deviceId: String, secret: String) {
+        map[deviceId] = secret
+        cloudIds.add(deviceId)
     }
     override fun allSecrets(): Map<String, String> = map.toMap()
+    override fun cloudSyncedIds(): Set<String> = cloudIds.toSet()
+    override fun removeSecret(deviceId: String) {
+        map.remove(deviceId)
+        cloudIds.remove(deviceId)
+    }
+    override fun clearAll() {
+        map.clear()
+        cloudIds.clear()
+    }
 }
 
 /**
@@ -55,8 +76,10 @@ class GarageRepository(
             // Cache any Firebase-synced localSecret locally so LAN control works even if internet drops later.
             for (cloudDev in cloudList) {
                 val secret = cloudDev.localSecret
-                if (!secret.isNullOrBlank() && secretStore.getSecret(cloudDev.id) != secret) {
-                    secretStore.saveSecret(cloudDev.id, secret)
+                if (!secret.isNullOrBlank() &&
+                    (secretStore.getSecret(cloudDev.id) != secret || cloudDev.id !in secretStore.cloudSyncedIds())
+                ) {
+                    secretStore.saveCloudSecret(cloudDev.id, secret)
                 }
             }
 
@@ -97,6 +120,25 @@ class GarageRepository(
 
             cloudState to merged
         }
+
+    /**
+     * Deletes cloud-synced secrets for devices the user can no longer read the secret of, so a
+     * revoked user keeps no working LAN credential. Manually entered secrets are left alone.
+     */
+    fun pruneCloudSecrets(keepDeviceIds: Set<String>) {
+        val removed = secretStore.cloudSyncedIds() - keepDeviceIds
+        if (removed.isEmpty()) return
+        removed.forEach { secretStore.removeSecret(it) }
+        manualSecretsFlow.update { it - removed }
+        lanStatusCache.update { it - removed }
+    }
+
+    /** Deletes every stored secret (sign-out). */
+    fun clearAllSecrets() {
+        secretStore.clearAll()
+        manualSecretsFlow.value = emptyMap()
+        lanStatusCache.value = emptyMap()
+    }
 
     fun saveManualSecret(deviceId: String, secret: String) {
         val trimmed = secret.trim()

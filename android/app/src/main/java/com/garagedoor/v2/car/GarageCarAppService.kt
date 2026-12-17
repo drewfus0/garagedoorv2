@@ -108,7 +108,8 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
     }
 
     override fun onGetTemplate(): Template {
-        if (app.authRepository.currentUser == null && devices.isEmpty()) {
+        // Android Auto requires a signed-in phone. Sign-out also deletes stored LAN secrets.
+        if (app.authRepository.currentUser == null) {
             return MessageTemplate.Builder("Sign in on your phone to control your garage doors.")
                 .setTitle("RainbowGarage v2")
                 .setHeaderAction(Action.APP_ICON)
@@ -132,7 +133,7 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
                 DoorState.UNKNOWN -> "UNKNOWN"
             }
             val routeLabel = if (device.canUseLan) "LAN Direct" else "Cloud"
-            val canToggle = device.accessLevel.canToggle || device.canUseLan
+            val canToggle = device.accessLevel.canToggle
             val rowBuilder = Row.Builder()
                 .setTitle(device.name)
                 .addText("$stateLabel • $routeLabel" + if (canToggle) "" else " • View only")

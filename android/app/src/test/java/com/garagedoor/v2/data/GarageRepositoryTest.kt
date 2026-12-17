@@ -155,6 +155,45 @@ class GarageRepositoryTest {
     }
 
     @Test
+    fun pruneRemovesOnlyCloudSyncedSecretsOutsideKeepSet() {
+        val store = InMemorySecretStore()
+        store.saveCloudSecret("kept", "k".repeat(64))
+        store.saveCloudSecret("revoked", "r".repeat(64))
+        store.saveSecret("manual", "m".repeat(64))
+        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
+
+        repo.pruneCloudSecrets(setOf("kept"))
+
+        assertEquals(setOf("kept", "manual"), store.allSecrets().keys)
+        assertEquals(setOf("kept"), store.cloudSyncedIds())
+    }
+
+    @Test
+    fun manualEntryClearsCloudMarkSoItSurvivesPruning() {
+        val store = InMemorySecretStore()
+        store.saveCloudSecret("dev", "c".repeat(64))
+        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
+
+        repo.saveManualSecret("dev", "m".repeat(64))
+        repo.pruneCloudSecrets(emptySet())
+
+        assertEquals("m".repeat(64), store.getSecret("dev"))
+    }
+
+    @Test
+    fun clearAllSecretsWipesEverything() {
+        val store = InMemorySecretStore()
+        store.saveCloudSecret("a", "a".repeat(64))
+        store.saveSecret("b", "b".repeat(64))
+        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
+
+        repo.clearAllSecrets()
+
+        assertTrue(store.allSecrets().isEmpty())
+        assertTrue(store.cloudSyncedIds().isEmpty())
+    }
+
+    @Test
     fun lanCooldownDoesNotFallBackToCloud() = runTest {
         val local = FakeLocalApi(toggleResult = LocalCallResult.Cooldown(2500L))
         val cloud = FakeCloudApi()

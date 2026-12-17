@@ -607,3 +607,50 @@ describe("Device account permissions", () => {
     await assertFails(get(ref(db, "/accessControl")));
   });
 });
+
+describe("localSecret rotation command", () => {
+  const rotateCmd = (uid, id) => ({
+    id,
+    action: "rotate_secret",
+    requestedAtMs: serverTimestamp(),
+    requestedBy: uid,
+  });
+
+  it("admins can rotate the secret on any device", async () => {
+    const legacy = testEnv.authenticatedContext(USER_UID).database();
+    const structured = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertSucceeds(set(ref(legacy, `/devices/${DEVICE_A_ID}/command`), rotateCmd(USER_UID, "cmd-rotate-admin-1")));
+    await assertSucceeds(
+      set(ref(structured, `/devices/${DEVICE_B_ID}/command`), rotateCmd(STRUCTURED_ADMIN_UID, "cmd-rotate-admin-2"))
+    );
+  });
+
+  it("manage_users can rotate only on the device they manage", async () => {
+    const db = testEnv.authenticatedContext(MANAGER_UID).database();
+    await assertSucceeds(set(ref(db, `/devices/${DEVICE_A_ID}/command`), rotateCmd(MANAGER_UID, "cmd-rotate-mgr-01")));
+    await assertFails(set(ref(db, `/devices/${DEVICE_B_ID}/command`), rotateCmd(MANAGER_UID, "cmd-rotate-mgr-02")));
+  });
+
+  it("ota_reboot and toggle members cannot rotate", async () => {
+    const ota = testEnv.authenticatedContext(OTA_MEMBER_UID).database();
+    const toggle = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertFails(set(ref(ota, `/devices/${DEVICE_A_ID}/command`), rotateCmd(OTA_MEMBER_UID, "cmd-rotate-ota-01")));
+    await assertFails(
+      set(ref(toggle, `/devices/${DEVICE_A_ID}/command`), rotateCmd(TOGGLE_MEMBER_UID, "cmd-rotate-tgl-01"))
+    );
+  });
+
+  it("device can ack secret_rotated and publish the new secret; ota_reboot member reads it", async () => {
+    const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(
+      set(ref(device, `/devices/${DEVICE_A_ID}/commandAck`), {
+        id: "cmd-rotate-admin-1",
+        status: "secret_rotated",
+        handledAtSec: 1730000700,
+      })
+    );
+    await assertSucceeds(set(ref(device, `/devices/${DEVICE_A_ID}/localSecret`), "d".repeat(64)));
+    const ota = testEnv.authenticatedContext(OTA_MEMBER_UID).database();
+    await assertSucceeds(get(ref(ota, `/devices/${DEVICE_A_ID}/localSecret`)));
+  });
+});

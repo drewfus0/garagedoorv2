@@ -61,16 +61,41 @@ class PrefsSecretStore(context: Context) : LocalSecretStore {
         return decodeAndMigrate(deviceId, raw)
     }
 
-    override fun saveSecret(deviceId: String, secret: String) {
+    override fun saveSecret(deviceId: String, secret: String) = store(deviceId, secret, fromCloud = false)
+
+    override fun saveCloudSecret(deviceId: String, secret: String) = store(deviceId, secret, fromCloud = true)
+
+    private fun store(deviceId: String, secret: String, fromCloud: Boolean) {
         val trimmed = secret.trim()
         if (trimmed.isEmpty()) {
-            prefs.edit().remove(KEY_PREFIX + deviceId).apply()
+            removeSecret(deviceId)
             return
         }
         val encoded = runCatching { AesGcmSecretCipher.encrypt(trimmed, getOrCreateKey()) }
             .onFailure { Log.e(TAG, "Failed to encrypt localSecret for $deviceId", it) }
             .getOrNull() ?: return
-        prefs.edit().putString(KEY_PREFIX + deviceId, encoded).apply()
+        val ids = cloudSyncedIds().toMutableSet()
+        if (fromCloud) ids.add(deviceId) else ids.remove(deviceId)
+        prefs.edit()
+            .putString(KEY_PREFIX + deviceId, encoded)
+            .putStringSet(KEY_CLOUD_SYNCED_IDS, ids)
+            .apply()
+    }
+
+    override fun cloudSyncedIds(): Set<String> =
+        prefs.getStringSet(KEY_CLOUD_SYNCED_IDS, emptySet())?.toSet() ?: emptySet()
+
+    override fun removeSecret(deviceId: String) {
+        prefs.edit()
+            .remove(KEY_PREFIX + deviceId)
+            .putStringSet(KEY_CLOUD_SYNCED_IDS, cloudSyncedIds() - deviceId)
+            .apply()
+    }
+
+    override fun clearAll() {
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith(KEY_PREFIX) }.forEach { editor.remove(it) }
+        editor.remove(KEY_CLOUD_SYNCED_IDS).apply()
     }
 
     override fun allSecrets(): Map<String, String> {
@@ -89,7 +114,7 @@ class PrefsSecretStore(context: Context) : LocalSecretStore {
     private fun decodeAndMigrate(deviceId: String, raw: String): String? {
         if (!AesGcmSecretCipher.isEncrypted(raw)) {
             // Legacy plaintext entry: transparently re-encrypt in place.
-            saveSecret(deviceId, raw)
+            store(deviceId, raw, fromCloud = deviceId in cloudSyncedIds())
             return raw.trim().takeIf { it.isNotBlank() }
         }
         return runCatching { AesGcmSecretCipher.decrypt(raw, getOrCreateKey()) }
@@ -121,6 +146,7 @@ class PrefsSecretStore(context: Context) : LocalSecretStore {
         private const val TAG = "PrefsSecretStore"
         private const val PREFS_NAME = "garagedoor_local_secrets"
         private const val KEY_PREFIX = "secret_"
+        private const val KEY_CLOUD_SYNCED_IDS = "cloud_synced_ids"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "garagedoor_local_secrets_aes_key"
     }

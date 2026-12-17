@@ -57,6 +57,51 @@ export function canManageUsersLevel(level: DeviceAccessLevel | undefined): boole
   return level === "manage_users";
 }
 
+/**
+ * Devices whose localSecret this user can read (admins: every device; members: ota_reboot or
+ * manage_users grants). Mirrors the `localSecret` read rule in database.rules.json.
+ */
+export function secretHolderDeviceIds(
+  user: Pick<UserAccessRecord, "role" | "devices"> | null,
+  allDeviceIds: Iterable<string>
+): Set<string> {
+  if (!user) return new Set();
+  if (user.role === "admin") return new Set(allDeviceIds);
+  return new Set(
+    Object.entries(user.devices)
+      .filter(([, level]) => canOtaRebootLevel(level))
+      .map(([deviceId]) => deviceId)
+  );
+}
+
+/**
+ * Devices whose localSecret must be rotated after an access change: the user could read the
+ * secret before and can't any more, so their copy has to stop working.
+ */
+export function devicesNeedingSecretRotation(
+  before: Pick<UserAccessRecord, "role" | "devices"> | null,
+  after: Pick<UserAccessRecord, "role" | "devices"> | null,
+  allDeviceIds: Iterable<string>
+): string[] {
+  const ids = Array.from(allDeviceIds);
+  const had = secretHolderDeviceIds(before, ids);
+  const has = secretHolderDeviceIds(after, ids);
+  return Array.from(had).filter((id) => !has.has(id)).sort();
+}
+
+/** Applies a device-grant edit (as written by the user-management forms) to a record. */
+export function applyDeviceGrants(
+  devices: UserAccessRecord["devices"],
+  grants: Record<string, DeviceAccessLevel>
+): UserAccessRecord["devices"] {
+  const next = { ...devices };
+  for (const [deviceId, level] of Object.entries(grants)) {
+    if (level === "none") delete next[deviceId];
+    else next[deviceId] = level;
+  }
+  return next;
+}
+
 export function normalizeAccessLevel(raw: unknown): DeviceAccessLevel {
   if (raw === "toggle" || raw === "ota_reboot" || raw === "manage_users") {
     return raw;
