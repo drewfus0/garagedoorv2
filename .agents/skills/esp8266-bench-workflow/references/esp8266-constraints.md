@@ -15,7 +15,7 @@ Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testi
 
 ## 2. DRAM Budget (81,920 B Total)
 
-- **Static RAM:** ~36.8 KB (`~44.9%`) across `.bss` (~27.3 KB), `.rodata` (~7.9 KB), and `.data` (~1.6 KB). Keep HTML UI and Root CA PEM bundles in `PROGMEM`, never DRAM.
+- **Static RAM:** ~37.2 KB (`~45.4%` at 2.0.0-alpha.9) across `.bss` (~27.3 KB), `.rodata` (~7.9 KB), and `.data` (~1.6 KB). Keep HTML UI and Root CA PEM bundles in `PROGMEM`, never DRAM.
 - **Dynamic Heap Stages:**
   - After `setup()`: **~37.8 KB** free
   - After WiFi STA + mDNS + `FirebaseClient` init: **~24.7 KB** free
@@ -29,7 +29,7 @@ Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testi
 - **Debounced `commandAck`:** Toggle/cooldown/stale acks wait `2500 ms` (`ACK_DEBOUNCE_MS`) of quiet time before pausing SSE, keeping the SSE stream continuously hot during rapid ~1 s cloud taps. (`ota_scheduled` and `rebooting` acks flush immediately.)
 - **Anti-Replay Persistence:** `ConfigStore::saveLastHandledCommandId` writes only `/last_cmd.txt` instead of re-serializing all of `/config.json` on every toggle.
 - **Real-Time Relay Guard:** `CloudClient::loop()` returns immediately while `relay_controller_is_energized()` is `true`, so no new TLS handshake starts during a pulse and the pulse is never stretched.
-- **Known gap: pulse can be shortened.** `relay_controller_trigger()` records the pulse start time when the command arrives, but `GPIO5` only goes `HIGH` at the next `syncRelayOutput()` in `loop()`. Any work between the two (the rest of `app.loop()` after an SSE command, or sending the HTTP reply for a LAN toggle) is subtracted from the 300 ms. If that work takes ≥ 300 ms the pin never goes `HIGH` while the command is still acked `executed`. Fix by driving the pin inside the trigger path or starting the timer on the first tick.
+- **Full-length pulse:** `relay_controller_trigger()` only *arms* the pulse. Its timer starts on the first `relay_controller_tick()`, which is the call in `syncRelayOutput()` that drives `GPIO5` `HIGH`, so work between the command and the pin write delays the pulse but never shortens it. Only `syncRelayOutput()` may call `relay_controller_tick()` (`handleWifiScan` deliberately doesn't).
 
 ## 4. Verified OTA over Firebase Hosting (Fastly CDN)
 
@@ -39,4 +39,4 @@ Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testi
   2. Pre-allocates its `2048`-byte `sliceBuf` on the heap **before** `BearSSL::WiFiClientSecure` and `Update.begin()` to prevent heap fragmentation.
   3. Fetches `version.json` and binary `2 KB` `Range` slices over a reused `4096/1024` Keep-Alive TLS session (so 16 KB CDN TLS records cannot overflow BearSSL).
   4. Hashes streamed bytes with BearSSL SHA-256 and aborts (`Update.end(false)`) without rebooting on any length, version, or constant-time hash mismatch.
-- **Integrity, not authenticity:** the SHA-256 comes from `version.json` on the same Hosting origin as the binary, so it catches corruption but not a malicious upload. Anyone who can deploy to Hosting can ship firmware. The images are not signed (the ESP8266 core's `Update.installSignature` RSA signing is not used).
+- **Signed images:** `checkAndUpdate()` installs a BearSSL `HashSHA256` + `SigningVerifier` (RSA-2048 public key from `include/ota_signing_key.h`, copied from PROGMEM to heap only during the attempt) before `Update.begin()`. `Update.end()` verifies the trailing signature over the whole image and refuses unsigned or tampered firmware (`OtaResult::SIGNATURE_INVALID`). The manifest SHA-256 stays as an early integrity check.

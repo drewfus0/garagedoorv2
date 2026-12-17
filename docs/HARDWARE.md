@@ -7,7 +7,7 @@
 | **Board** | WeMos D1 Mini Pro (ESP8266EX) |
 | **PlatformIO Board** | `d1_mini_pro` (`espressif8266`, Arduino framework) |
 | **Flash Size & Layout** | 16 MB (`eagle.flash.16m14m.ld`, `dio` mode) |
-| **CPU / Flash Freq** | 80 MHz CPU / 40 MHz Flash |
+| **CPU / Flash Freq** | 160 MHz CPU / 40 MHz Flash (160 MHz since 2.0.0-alpha.9 to speed up BearSSL TLS) |
 | **Serial / Upload** | Monitor `115200` baud, Upload `460800` baud, `nodemcu` reset method |
 
 ## GPIO Pinout & Wiring

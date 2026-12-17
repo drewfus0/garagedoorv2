@@ -94,9 +94,15 @@
 - **Per-Device Members** (`accessControl/users/{uid}/role === "member"`) have a hierarchical access level per device under `devices/{deviceId}`:
   - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
   - `"ota_reboot"`: everything in `"toggle"`, plus read `localSecret` and write `action: "ota_update" | "reboot"`.
-  - `"manage_users"`: everything in `"ota_reboot"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
+  - `"manage_users"`: everything in `"ota_reboot"`, plus write `action: "rotate_secret"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
 - **Authenticated non-allowlisted users** can read their own `/accessControl/users/{uid}` and create/update/delete their own `/accessRequests/{uid}`.
 - Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, and `localSecret`.
+
+### LAN Secret Rotation (`rotate_secret`)
+- Admins and `manage_users` (on that device) can send `action: "rotate_secret"`. The device generates a new random 64-hex `localSecret`, saves it to flash, switches to it immediately (no grace period), acks `status: "secret_rotated"` (or `"error"` if the save failed), and uploads it to `/devices/{deviceId}/localSecret`, retrying every 30 s until the write succeeds.
+- Clients that can still read `localSecret` (`ota_reboot`+ and admins) receive the new value through their existing RTDB listeners. A LAN call with the old secret gets `401`, which is safe to retry over the cloud.
+- The web and Android user-management screens send `rotate_secret` automatically when a change removes a user's ability to read a device's secret (removal, demotion from admin, or lowering below `ota_reboot`). Each device card also has a manual "Rotate" button for `manage_users`.
+- The Android app deletes cloud-synced secrets for devices the user can no longer read, and deletes every stored secret on sign-out.
 
 ---
 
@@ -147,13 +153,15 @@ Served over HTTPS from the hardcoded Firebase Hosting origin (`https://rainbowga
 
 ```json
 {
-  "version": "2.0.0-alpha.7",
-  "size": 575552,
-  "sha256": "<64-char-lowercase-hex-sha256>",
-  "path": "firmware-2.0.0-alpha.7.bin",
-  "builtAtUtc": "2026-12-11T00:34:29Z"
+  "version": "2.0.0-alpha.9",
+  "size": 582388,
+  "sha256": "<64-char-lowercase-hex-sha256 of the signed file>",
+  "path": "firmware-2.0.0-alpha.9.bin",
+  "signed": true,
+  "builtAtUtc": "2026-12-17T15:40:44Z"
 }
 ```
 
 - Verified via pinned Root CA (`BearSSL::X509List` in `PROGMEM`, never `setInsecure()`).
 - Binary fetched in 2 KB HTTP Range slices (`206 Partial Content`) over a reused Keep-Alive TLS session with a 4 KB BearSSL RX buffer; exact byte count and streaming SHA-256 digest must match before `Update.end(true)` and reboot.
+- **Signed images (2.0.0-alpha.9+):** the file is `image || RSA-2048 PKCS#1 v1.5 SHA-256 signature (256 B) || uint32_le(256)`. `Update.end()` verifies the signature against the public key in `firmware/include/ota_signing_key.h` and refuses to boot an unsigned or tampered image (`signature_invalid`). `scripts/release-firmware.sh` signs with the private key from `$OTA_SIGNING_KEY` or `~/.garagedoor/ota_signing_private.pem` (never in the repo).

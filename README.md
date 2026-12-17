@@ -61,7 +61,7 @@ Check with `java -version` (expect 25) and `./gradlew --version` in `android/` (
 ```bash
 cd firebase/tests
 npm install
-npx -y firebase-tools@latest emulators:exec --only database --project demo-garagedoor-v2 "npm test"
+npx -y firebase-tools@16.0.0 emulators:exec --only database --project demo-garagedoor-v2 "npm test"
 ```
 
 ### 2. Firmware Setup & Tests
@@ -88,10 +88,11 @@ Push Firebase device credentials to an ESP8266 over its HMAC-authenticated LAN A
 ./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
 ```
 
-Build `firmware.bin`, generate SHA-256 `version.json`, and deploy to Firebase Hosting:
+Build and sign `firmware.bin`, generate SHA-256 `version.json`, rebuild the web app, and deploy to Firebase Hosting:
 ```bash
 ./scripts/release-firmware.sh --project rainbowgarage-v2
 ```
+Devices on 2.0.0-alpha.9+ only install images signed with the OTA release key. The script reads the RSA private key from `$OTA_SIGNING_KEY` or `~/.garagedoor/ota_signing_private.pem`; its public half is `firmware/include/ota_signing_key.h`. The private key is not in the repo. Copy it to each machine you release from and keep a backup: without it, firmware can only be updated over USB.
 
 ### 4. Web App (PWA)
 Copy `web/.env.example` to `web/.env` (gitignored) and run:
@@ -106,7 +107,7 @@ npm run deploy   # build + deploy to Firebase Hosting
 ### 5. Android App (+ Android Auto)
 Download `android/app/google-services.json` (gitignored) via Firebase CLI:
 ```bash
-npx -y firebase-tools@latest apps:sdkconfig ANDROID <APP_ID> --project rainbowgarage-v2 --out android/app/google-services.json
+npx -y firebase-tools@16.0.0 apps:sdkconfig ANDROID <APP_ID> --project rainbowgarage-v2 --out android/app/google-services.json
 ```
 Run unit tests, lint, and build debug/release APKs (JDK 17 required):
 ```bash

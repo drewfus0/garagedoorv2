@@ -18,6 +18,18 @@ Project runbooks live in `.agents/skills/` (not auto-loaded by every agent, so r
 - `android/app/google-services.json` and `firmware/include/secrets.h` are gitignored and must never be committed.
 - `pio test -e native` needs a host `gcc` (MinGW-w64 on Windows).
 
+## Release keys and pins
+- OTA images must be signed. The RSA private key lives outside the repo at `~/.garagedoor/ota_signing_private.pem`
+  (or `$OTA_SIGNING_KEY`); the public half is `firmware/include/ota_signing_key.h`. Never commit the private key.
+- `firebase-tools` is pinned to `16.0.0` everywhere (`git grep firebase-tools@`). Bump all occurrences together and
+  rerun the rules tests.
+- The web `@grpc/grpc-js` npm override upgrades a vulnerable dependency of Firestore, which the app doesn't use.
+  Drop it once `firebase` ships a patched dependency.
+
 ## Safety-critical code
 - The relay drives a real garage door. Never add retries or fallbacks that could send a second toggle
   when the first may already have reached the device (see `LocalCallResult.Error.outcomeUnknown`).
+- Only `syncRelayOutput()` in `firmware/src/main.cpp` may call `relay_controller_tick()`; it starts the pulse timer
+  in the same call that drives the pin.
+- When a change reduces someone's access, the LAN secret of affected devices must be rotated
+  (`rotate_secret`); keep the web (`web/src/users.ts`) and Android (`SecretRotation.kt`) logic in sync.
