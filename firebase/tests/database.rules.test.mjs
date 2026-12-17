@@ -654,3 +654,59 @@ describe("localSecret rotation command", () => {
     await assertSucceeds(get(ref(ota, `/devices/${DEVICE_A_ID}/localSecret`)));
   });
 });
+
+describe("Manager index consistency", () => {
+  async function promoteToManager(db) {
+    await assertSucceeds(
+      update(ref(db, "/"), {
+        [`accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`]: "manage_users",
+        [`accessControl/managers/${TOGGLE_MEMBER_UID}/${DEVICE_A_ID}`]: true,
+      })
+    );
+  }
+
+  it("a manager cannot lower or remove a manage_users grant while leaving its managers entry behind", async () => {
+    const db = testEnv.authenticatedContext(MANAGER_UID).database();
+    await promoteToManager(db);
+
+    // Stale index would keep read access to every user's record: rejected.
+    await assertFails(set(ref(db, `/accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`), "toggle"));
+    await assertFails(remove(ref(db, `/accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`)));
+
+    // Lowering or removing together with the index cleanup is allowed.
+    await assertSucceeds(
+      update(ref(db, "/"), {
+        [`accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`]: "toggle",
+        [`accessControl/managers/${TOGGLE_MEMBER_UID}/${DEVICE_A_ID}`]: null,
+      })
+    );
+    await promoteToManager(db);
+    await assertSucceeds(
+      update(ref(db, "/"), {
+        [`accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`]: null,
+        [`accessControl/managers/${TOGGLE_MEMBER_UID}/${DEVICE_A_ID}`]: null,
+      })
+    );
+  });
+
+  it("a demoted manager loses read access to the user list", async () => {
+    const mgr = testEnv.authenticatedContext(MANAGER_UID).database();
+    await promoteToManager(mgr);
+    const promoted = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertSucceeds(get(ref(promoted, "/accessControl/users")));
+
+    await assertSucceeds(
+      update(ref(mgr, "/"), {
+        [`accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`]: "toggle",
+        [`accessControl/managers/${TOGGLE_MEMBER_UID}/${DEVICE_A_ID}`]: null,
+      })
+    );
+    await assertFails(get(ref(promoted, "/accessControl/users")));
+  });
+
+  it("any signed-in user can read device names in deviceDirectory, by design", async () => {
+    const db = testEnv.authenticatedContext(UNAUTHORIZED_UID).database();
+    await assertSucceeds(get(ref(db, "/deviceDirectory")));
+    await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/meta`)));
+  });
+});

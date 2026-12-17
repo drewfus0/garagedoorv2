@@ -95,6 +95,8 @@
   - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
   - `"ota_reboot"`: everything in `"toggle"`, plus read `localSecret` and write `action: "ota_update" | "reboot"`.
   - `"manage_users"`: everything in `"ota_reboot"`, plus write `action: "rotate_secret"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
+- **`/deviceDirectory`** is readable by any signed-in user on purpose: it lists device names so people can pick a door when requesting access. Rules only allow a `name` field there; nothing else about a device is exposed.
+- **Manager index consistency:** a manager can only lower or remove someone's `manage_users` grant in the same update that deletes the matching `/accessControl/managers/{uid}/{deviceId}` entry, so no stale entry keeps read access to the user list. Admin writes aren't constrained this way (admins can read everything anyway), but both clients clean up the index.
 - **Authenticated non-allowlisted users** can read their own `/accessControl/users/{uid}` and create/update/delete their own `/accessRequests/{uid}`.
 - Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, and `localSecret`.
 
@@ -122,7 +124,8 @@ All responses use `Content-Type: application/json`.
 4. Send headers:
    - `X-Nonce: <nonce>`
    - `X-Signature: <hex-hmac>`
-5. Nonces expire after 15 seconds and are consumed immediately upon verification (4-slot ring buffer).
+5. Nonces expire after 15 seconds and are consumed immediately upon verification.
+6. Each nonce is bound to the IPv4 address that requested it; presenting it from another address fails without consuming it. The device holds 8 nonces, at most 2 per address. A host asking for more recycles its own oldest, so one host flooding `/api/v1/challenge` cannot evict other clients' nonces.
 
 ### Endpoints
 
@@ -136,7 +139,7 @@ All responses use `Content-Type: application/json`.
 | `GET` | `/api/v1/wifi/scan` | HMAC | `{ networks: [{ ssid, rssi, channel, encryption }] }` |
 | `POST` | `/api/v1/wifi/networks` | HMAC | Body `{ ssid, password?, enabled? }`. Adds or updates saved WiFi network (empty password preserves existing password on update). |
 | `DELETE` | `/api/v1/wifi/networks` | HMAC | Body `{ ssid }`. Deletes saved WiFi network. |
-| `POST` | `/api/v1/device` | HMAC | Body `{ name?, sensorInverted?, firebaseEmail?, firebasePassword?, firebaseDbUrl?, firebaseApiKey? }`. |
+| `POST` | `/api/v1/device` | HMAC | Body `{ name?, sensorInverted?, firebaseEmail?, firebasePassword?, firebaseDbUrl?, firebaseApiKey? }`. All fields are validated (types, lengths, `https://` URL) before anything changes. If saving fails, nothing changes and it returns `500 save_failed`. |
 | `POST` | `/api/v1/ota/update` | HMAC | Schedules verified OTA update from hardcoded manifest URL. |
 
 ### mDNS Service Advertisement
