@@ -25,6 +25,36 @@ Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Fireb
 - [ESP8266 Bench & Firmware Workflow Skill](.agents/skills/esp8266-bench-workflow/SKILL.md)
 - [Cross-Stack Release & Verification Skill](.agents/skills/garage-release-checklist/SKILL.md)
 
+## Prerequisites
+
+| Tool | Needed for | Notes |
+| :--- | :--- | :--- |
+| **Node.js + npm** | Web app, Firebase rules tests, `firebase-tools` | Run `npm install` in `web/` and `firebase/tests/`, then `npx firebase-tools login` once. |
+| **JDK 25+** | Firebase emulators (rules tests) | Current `firebase-tools` refuses to start the emulators on older Java. |
+| **JDK 17 or 21** | Android Gradle build | Gradle 8.13 does **not** run on JDK 25. Point `JAVA_HOME` at JDK 17/21 (see below). |
+| **Android SDK** | Android app | Set `ANDROID_HOME` (or `sdk.dir` in `android/local.properties`). Gradle installs missing build-tools on first run. |
+| **`android/app/google-services.json`** | Android app | Gitignored; download it with the command in [step 5](#5-android-app--android-auto). The build fails without it, including unit tests. |
+| **PlatformIO Core** (`pio`) | Firmware builds and native unit tests | e.g. `pip install platformio`. |
+| **Host C compiler** (`gcc`) | `pio test -e native` | The native tests compile for your PC, not the ESP8266. Windows: MinGW-w64 (e.g. `winget install BrechtSanders.WinLibs.POSIX.UCRT`). Linux/macOS: system gcc/clang. |
+| **USB serial access** | Flashing / serial monitor | Linux: add yourself to the `dialout` group (`sudo usermod -aG dialout $USER`, then log out and back in) for `/dev/ttyUSB*`. |
+
+### Running two JDKs side by side
+The emulators need JDK 25+ while Gradle 8.13 needs JDK 17/21. Keep JDK 25 first on `PATH` (used by `firebase-tools`) and set `JAVA_HOME` to JDK 17/21 (Gradle prefers `JAVA_HOME` over `PATH`):
+
+```powershell
+# Windows (user-level; open a new terminal afterwards)
+[Environment]::SetEnvironmentVariable('JAVA_HOME', 'C:\Program Files\Microsoft\jdk-21.0.1+12', 'User')
+[Environment]::SetEnvironmentVariable('ANDROID_HOME', "$env:LOCALAPPDATA\Android\Sdk", 'User')
+```
+
+```bash
+# Linux/macOS (~/.bashrc or ~/.zshrc)
+export JAVA_HOME=/path/to/jdk-21
+export ANDROID_HOME="$HOME/Android/Sdk"   # macOS: $HOME/Library/Android/sdk
+```
+
+Check with `java -version` (expect 25) and `./gradlew --version` in `android/` (expect "Launcher JVM: 17" or "21").
+
 ## Quickstart
 
 ### 1. Run Firebase Security Rules Tests
