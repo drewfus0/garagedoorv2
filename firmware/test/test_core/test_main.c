@@ -6,6 +6,9 @@
 #include "hmac_auth.h"
 #include "relay_controller.h"
 
+#define CLIENT_A 0x0A000002U // 10.0.0.2
+#define CLIENT_B 0x0A000063U // 10.0.0.99
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -174,7 +177,7 @@ static void test_hmac_challenge_response_single_use_and_expiry(void) {
     }
 
     char nonce1[HMAC_NONCE_HEX_LEN + 1U];
-    hmac_auth_issue_nonce(&auth, rnd1, 1000U, nonce1);
+    hmac_auth_issue_nonce(&auth, rnd1, 1000U, CLIENT_A, nonce1);
 
     const char *body = "{\"ssid\":\"HomeWiFi\"}";
     char sig1[HMAC_SHA256_HEX_LEN + 1U];
@@ -182,16 +185,16 @@ static void test_hmac_challenge_response_single_use_and_expiry(void) {
 
     // Valid request succeeds
     TEST_ASSERT_TRUE(hmac_auth_verify_request(
-        &auth, secret, "POST", "/api/v1/wifi/networks", nonce1, body, strlen(body), sig1, 5000U));
+        &auth, CLIENT_A, secret, "POST", "/api/v1/wifi/networks", nonce1, body, strlen(body), sig1, 5000U));
 
     // Exact replay of same nonce fails immediately
     TEST_ASSERT_FALSE(hmac_auth_verify_request(
-        &auth, secret, "POST", "/api/v1/wifi/networks", nonce1, body, strlen(body), sig1, 5001U));
+        &auth, CLIENT_A, secret, "POST", "/api/v1/wifi/networks", nonce1, body, strlen(body), sig1, 5001U));
 
     // Bad signature consumes nonce so retrying with valid signature still fails
     rnd1[0] = 0xAA;
     char nonce2[HMAC_NONCE_HEX_LEN + 1U];
-    hmac_auth_issue_nonce(&auth, rnd1, 6000U, nonce2);
+    hmac_auth_issue_nonce(&auth, rnd1, 6000U, CLIENT_A, nonce2);
     char sig2[HMAC_SHA256_HEX_LEN + 1U];
     hmac_compute_request_signature(secret, "POST", "/api/v1/toggle", nonce2, "", 0U, sig2);
 
@@ -200,45 +203,97 @@ static void test_hmac_challenge_response_single_use_and_expiry(void) {
     bad_sig[0] = (bad_sig[0] == 'a') ? 'b' : 'a';
 
     TEST_ASSERT_FALSE(hmac_auth_verify_request(
-        &auth, secret, "POST", "/api/v1/toggle", nonce2, "", 0U, bad_sig, 7000U));
+        &auth, CLIENT_A, secret, "POST", "/api/v1/toggle", nonce2, "", 0U, bad_sig, 7000U));
     TEST_ASSERT_FALSE(hmac_auth_verify_request(
-        &auth, secret, "POST", "/api/v1/toggle", nonce2, "", 0U, sig2, 7001U));
+        &auth, CLIENT_A, secret, "POST", "/api/v1/toggle", nonce2, "", 0U, sig2, 7001U));
 
     // Expired nonce (> 15000 ms) fails
     rnd1[0] = 0xBB;
     char nonce3[HMAC_NONCE_HEX_LEN + 1U];
-    hmac_auth_issue_nonce(&auth, rnd1, 10000U, nonce3);
+    hmac_auth_issue_nonce(&auth, rnd1, 10000U, CLIENT_A, nonce3);
     char sig3[HMAC_SHA256_HEX_LEN + 1U];
     hmac_compute_request_signature(secret, "GET", "/api/v1/status", nonce3, "", 0U, sig3);
     TEST_ASSERT_FALSE(hmac_auth_verify_request(
-        &auth, secret, "GET", "/api/v1/status", nonce3, "", 0U, sig3, 25001U));
+        &auth, CLIENT_A, secret, "GET", "/api/v1/status", nonce3, "", 0U, sig3, 25001U));
 }
 
-static void test_hmac_ring_buffer_eviction(void) {
+static void issue(HmacAuth *auth, uint8_t seed, uint32_t now_ms, uint32_t client, char out[HMAC_NONCE_HEX_LEN + 1U]) {
+    uint8_t rnd[HMAC_NONCE_BYTES];
+    memset(rnd, seed, sizeof(rnd));
+    hmac_auth_issue_nonce(auth, rnd, now_ms, client, out);
+}
+
+static bool verify_status(HmacAuth *auth, uint32_t client, const char *nonce, uint32_t now_ms) {
     const char *secret = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    char sig[HMAC_SHA256_HEX_LEN + 1U];
+    hmac_compute_request_signature(secret, "GET", "/api/v1/status", nonce, "", 0U, sig);
+    return hmac_auth_verify_request(auth, client, secret, "GET", "/api/v1/status", nonce, "", 0U, sig, now_ms);
+}
+
+static void test_hmac_flooding_client_only_evicts_its_own_nonces(void) {
     HmacAuth auth;
     hmac_auth_init(&auth, 15000U);
 
-    char nonces[5][HMAC_NONCE_HEX_LEN + 1U];
-    for (uint8_t i = 0U; i < 5U; ++i) {
-        uint8_t rnd[HMAC_NONCE_BYTES];
-        memset(rnd, (uint8_t)(0x10U + i), sizeof(rnd));
-        hmac_auth_issue_nonce(&auth, rnd, 1000U + (uint32_t)i * 10U, nonces[i]);
+    char legit[HMAC_NONCE_HEX_LEN + 1U];
+    issue(&auth, 0x01U, 1000U, CLIENT_A, legit);
+
+    // One attacker host hammers /api/v1/challenge.
+    char flood[HMAC_NONCE_HEX_LEN + 1U];
+    for (uint8_t i = 0U; i < 50U; ++i) {
+        issue(&auth, (uint8_t)(0x40U + i), 1001U + i, CLIENT_B, flood);
     }
 
-    // Slot 0 was evicted by nonce #4 (5th nonce in a 4-slot ring buffer)
-    char sig0[HMAC_SHA256_HEX_LEN + 1U];
-    hmac_compute_request_signature(secret, "GET", "/api/v1/status", nonces[0], "", 0U, sig0);
-    TEST_ASSERT_FALSE(hmac_auth_verify_request(
-        &auth, secret, "GET", "/api/v1/status", nonces[0], "", 0U, sig0, 2000U));
+    TEST_ASSERT_TRUE(verify_status(&auth, CLIENT_A, legit, 1100U));
+    // Only the attacker's newest nonces survive (per-client cap).
+    TEST_ASSERT_TRUE(verify_status(&auth, CLIENT_B, flood, 1100U));
+}
 
-    // Nonces 1..4 remain valid
-    for (uint8_t i = 1U; i < 5U; ++i) {
-        char sig[HMAC_SHA256_HEX_LEN + 1U];
-        hmac_compute_request_signature(secret, "GET", "/api/v1/status", nonces[i], "", 0U, sig);
-        TEST_ASSERT_TRUE(hmac_auth_verify_request(
-            &auth, secret, "GET", "/api/v1/status", nonces[i], "", 0U, sig, 2000U));
+static void test_hmac_full_table_hosts_recycle_their_own_slots(void) {
+    HmacAuth auth;
+    hmac_auth_init(&auth, 15000U);
+
+    char legit[HMAC_NONCE_HEX_LEN + 1U];
+    issue(&auth, 0x01U, 1000U, CLIENT_A, legit);
+
+    // Seven other hosts fill the table, then three of them ask again: they must recycle their
+    // own slots instead of evicting the legitimate client's older nonce.
+    char tmp[HMAC_NONCE_HEX_LEN + 1U];
+    uint8_t seed = 0x20U;
+    for (uint32_t host = 0U; host < 7U; ++host) {
+        issue(&auth, seed++, 1010U + host, 0x0A000100U + host, tmp);
     }
+    for (uint32_t host = 0U; host < 3U; ++host) {
+        issue(&auth, seed++, 1020U + host, 0x0A000100U + host, tmp);
+    }
+
+    TEST_ASSERT_TRUE(verify_status(&auth, CLIENT_A, legit, 1100U));
+}
+
+static void test_hmac_nonce_bound_to_requesting_client(void) {
+    HmacAuth auth;
+    hmac_auth_init(&auth, 15000U);
+
+    char nonce[HMAC_NONCE_HEX_LEN + 1U];
+    issue(&auth, 0x07U, 1000U, CLIENT_A, nonce);
+
+    // Another host presenting A's nonce is rejected and does not burn it.
+    TEST_ASSERT_FALSE(verify_status(&auth, CLIENT_B, nonce, 1100U));
+    TEST_ASSERT_TRUE(verify_status(&auth, CLIENT_A, nonce, 1200U));
+    TEST_ASSERT_FALSE(verify_status(&auth, CLIENT_A, nonce, 1300U));
+}
+
+static void test_hmac_per_client_cap_reuses_oldest(void) {
+    HmacAuth auth;
+    hmac_auth_init(&auth, 15000U);
+
+    char n1[HMAC_NONCE_HEX_LEN + 1U], n2[HMAC_NONCE_HEX_LEN + 1U], n3[HMAC_NONCE_HEX_LEN + 1U];
+    issue(&auth, 0x11U, 1000U, CLIENT_A, n1);
+    issue(&auth, 0x12U, 1010U, CLIENT_A, n2);
+    issue(&auth, 0x13U, 1020U, CLIENT_A, n3);  // cap 2: replaces n1
+
+    TEST_ASSERT_FALSE(verify_status(&auth, CLIENT_A, n1, 1100U));
+    TEST_ASSERT_TRUE(verify_status(&auth, CLIENT_A, n2, 1100U));
+    TEST_ASSERT_TRUE(verify_status(&auth, CLIENT_A, n3, 1100U));
 }
 
 // ---------- CommandGuard & OTA SemVer Tests ----------
@@ -359,7 +414,10 @@ int main(void) {
     RUN_TEST(test_door_sensor_polarity_inversion_and_wraparound);
     RUN_TEST(test_hmac_sha256_rfc4231_vectors);
     RUN_TEST(test_hmac_challenge_response_single_use_and_expiry);
-    RUN_TEST(test_hmac_ring_buffer_eviction);
+    RUN_TEST(test_hmac_flooding_client_only_evicts_its_own_nonces);
+    RUN_TEST(test_hmac_full_table_hosts_recycle_their_own_slots);
+    RUN_TEST(test_hmac_nonce_bound_to_requesting_client);
+    RUN_TEST(test_hmac_per_client_cap_reuses_oldest);
     RUN_TEST(test_command_guard_accepts_fresh_and_rejects_replay_and_stale);
     RUN_TEST(test_command_guard_parses_rotate_secret);
     RUN_TEST(test_ota_semver_and_manifest_validation);

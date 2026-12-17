@@ -55,6 +55,10 @@ public:
     static String deriveApPassword(const String &deviceId);
 
 private:
+    // Parses one config file into `out`; false if missing or unreadable.
+    static bool parseConfigFile(const char *path, DeviceConfig &out);
+    // save(); on failure restores `before` so memory never diverges from flash.
+    bool saveOrRollback(const DeviceConfig &before);
     void applyDefaultsAndBootstrap();
 
     DeviceConfig config_;

@@ -29,6 +29,7 @@ public:
     bool consumeCloudCredentialsChanged();
 
 private:
+    uint32_t clientId();
     bool verifyHmac(const char *method, const char *path, const String &body);
     void sendJson(int statusCode, const String &json);
     void sendError(int statusCode, const char *code, const char *message);

@@ -224,6 +224,11 @@ void LocalApi::sendError(int statusCode, const char *code, const char *message) 
     sendJson(statusCode, out);
 }
 
+uint32_t LocalApi::clientId() {
+    // Nonces are bound to the requester's IPv4 address (see hmac_auth_issue_nonce).
+    return server_.client().remoteIP().v4();
+}
+
 bool LocalApi::verifyHmac(const char *method, const char *path, const String &body) {
     String nonce = server_.header(F("X-Nonce"));
     String sig = server_.header(F("X-Signature"));
@@ -231,6 +236,7 @@ bool LocalApi::verifyHmac(const char *method, const char *path, const String &bo
 
     bool ok = hmac_auth_verify_request(
         &hmac_,
+        clientId(),
         secret.c_str(),
         method,
         path,
@@ -272,7 +278,7 @@ void LocalApi::handleChallenge() {
     ConfigStore::fillRandomBytes(rnd, sizeof(rnd));
 
     char nonceHex[HMAC_NONCE_HEX_LEN + 1];
-    hmac_auth_issue_nonce(&hmac_, rnd, millis(), nonceHex);
+    hmac_auth_issue_nonce(&hmac_, rnd, millis(), clientId(), nonceHex);
 
     JsonDocument doc;
     doc["nonce"] = nonceHex;
@@ -460,63 +466,76 @@ void LocalApi::handleDeviceUpdate() {
         return;
     }
 
-    DeviceConfig &cfg = store_->config();
-    bool nameChanged = false;
-    bool doorChanged = false;
-    bool credsChanged = false;
-
-    if (!doc["name"].isNull()) {
-        String name = doc["name"].as<String>();
-        if (name.isEmpty() || name.length() > 64) {
-            sendError(400, "invalid_name", "Device name must be 1..64 characters");
+    // Validate every field before touching the config, so a bad request changes nothing.
+    struct StringField {
+        const char *key;
+        size_t maxLen;
+        bool allowEmpty;
+    };
+    static const StringField kFields[] = {
+        {"name", 64, false},
+        {"firebaseApiKey", 128, true},
+        {"firebaseDbUrl", 200, true},
+        {"firebaseEmail", 128, true},
+        {"firebasePassword", 128, true},
+    };
+    for (const StringField &f : kFields) {
+        JsonVariant v = doc[f.key];
+        if (v.isNull()) {
+            continue;
+        }
+        if (!v.is<const char *>()) {
+            sendError(400, "invalid_field", "String field has the wrong type");
             return;
         }
-        if (cfg.name != name) {
-            cfg.name = name;
-            nameChanged = true;
+        size_t len = strlen(v.as<const char *>());
+        if (len > f.maxLen || (!f.allowEmpty && len == 0)) {
+            sendError(400, "invalid_field", "String field is empty or too long");
+            return;
         }
     }
-    if (!doc["sensorInverted"].isNull()) {
-        cfg.sensorInverted = doc["sensorInverted"].as<bool>();
-        if (door_sensor_set_inverted(sensor_, cfg.sensorInverted)) {
-            doorChanged = true;
-        }
+    if (!doc["sensorInverted"].isNull() && !doc["sensorInverted"].is<bool>()) {
+        sendError(400, "invalid_field", "sensorInverted must be a boolean");
+        return;
     }
-    if (!doc["firebaseApiKey"].isNull()) {
-        String val = doc["firebaseApiKey"].as<String>();
-        if (cfg.firebase.apiKey != val) {
-            cfg.firebase.apiKey = val;
-            credsChanged = true;
-        }
-    }
-    if (!doc["firebaseDbUrl"].isNull()) {
-        String val = doc["firebaseDbUrl"].as<String>();
-        if (cfg.firebase.databaseUrl != val) {
-            cfg.firebase.databaseUrl = val;
-            credsChanged = true;
-        }
-    }
-    if (!doc["firebaseEmail"].isNull()) {
-        String val = doc["firebaseEmail"].as<String>();
-        if (cfg.firebase.email != val) {
-            cfg.firebase.email = val;
-            credsChanged = true;
-        }
-    }
-    if (!doc["firebasePassword"].isNull()) {
-        String val = doc["firebasePassword"].as<String>();
-        if (cfg.firebase.password != val) {
-            cfg.firebase.password = val;
-            credsChanged = true;
-        }
-    }
-
-    if (!store_->save()) {
-        sendError(500, "save_failed", "Failed to persist configuration");
+    const char *dbUrl = doc["firebaseDbUrl"] | "";
+    if (strlen(dbUrl) > 0 && strncmp(dbUrl, "https://", 8) != 0) {
+        sendError(400, "invalid_field", "firebaseDbUrl must start with https://");
         return;
     }
 
-    if (doorChanged) {
+    DeviceConfig &cfg = store_->config();
+    const DeviceConfig before = cfg;  // restored if the save fails
+
+    auto applyString = [&](const char *key, String &target) -> bool {
+        if (doc[key].isNull()) {
+            return false;
+        }
+        String val = doc[key].as<String>();
+        if (target == val) {
+            return false;
+        }
+        target = val;
+        return true;
+    };
+    bool nameChanged = applyString("name", cfg.name);
+    bool credsChanged = false;
+    credsChanged |= applyString("firebaseApiKey", cfg.firebase.apiKey);
+    credsChanged |= applyString("firebaseDbUrl", cfg.firebase.databaseUrl);
+    credsChanged |= applyString("firebaseEmail", cfg.firebase.email);
+    credsChanged |= applyString("firebasePassword", cfg.firebase.password);
+    if (!doc["sensorInverted"].isNull()) {
+        cfg.sensorInverted = doc["sensorInverted"].as<bool>();
+    }
+
+    if (!store_->save()) {
+        cfg = before;
+        sendError(500, "save_failed", "Failed to persist configuration; nothing was changed");
+        return;
+    }
+
+    // Apply runtime effects only once the new config is on flash.
+    if (door_sensor_set_inverted(sensor_, cfg.sensorInverted)) {
         doorStateChanged_ = true;
     }
     if (nameChanged) {

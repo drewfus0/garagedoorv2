@@ -16,6 +16,8 @@
 namespace {
 constexpr const char *CONFIG_PATH = "/config.json";
 constexpr const char *CONFIG_TMP_PATH = "/config.tmp";
+constexpr const char *CONFIG_BAK_PATH = "/config.bak";
+constexpr const char *CONFIG_CORRUPT_PATH = "/config.corrupt";
 constexpr const char *LAST_CMD_PATH = "/last_cmd.txt";
 } // namespace
 
@@ -116,6 +118,55 @@ void ConfigStore::applyDefaultsAndBootstrap() {
     }
 }
 
+bool ConfigStore::parseConfigFile(const char *path, DeviceConfig &out) {
+    File file = LittleFS.open(path, "r");
+    if (!file) {
+        return false;
+    }
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, file);
+    file.close();
+    if (err || !doc.is<JsonObject>()) {
+        Serial.printf("[config] %s is unreadable (%s)\n", path, err ? err.c_str() : "not an object");
+        return false;
+    }
+
+    out = DeviceConfig{};
+    out.deviceId = doc["deviceId"] | "";
+    out.name = doc["name"] | "";
+    out.sensorInverted = doc["sensorInverted"] | false;
+    out.localSecret = doc["localSecret"] | "";
+    out.apPassword = doc["apPassword"] | "";
+    out.lastHandledCommandId = doc["lastHandledCommandId"] | "";
+
+    JsonArray networks = doc["wifiNetworks"].as<JsonArray>();
+    out.wifiCount = 0;
+    if (!networks.isNull()) {
+        for (JsonObject net : networks) {
+            if (out.wifiCount >= MAX_WIFI_NETWORKS) {
+                break;
+            }
+            const char *ssid = net["ssid"] | "";
+            if (strlen(ssid) == 0) {
+                continue;
+            }
+            WifiNetworkEntry &entry = out.wifiNetworks[out.wifiCount++];
+            entry.ssid = ssid;
+            entry.password = net["password"] | "";
+            entry.enabled = net["enabled"] | true;
+        }
+    }
+
+    JsonObject fb = doc["firebase"].as<JsonObject>();
+    if (!fb.isNull()) {
+        out.firebase.apiKey = fb["apiKey"] | "";
+        out.firebase.databaseUrl = fb["databaseUrl"] | "";
+        out.firebase.email = fb["email"] | "";
+        out.firebase.password = fb["password"] | "";
+    }
+    return true;
+}
+
 bool ConfigStore::load() {
     if (!mounted_) {
         return false;
@@ -123,47 +174,37 @@ bool ConfigStore::load() {
 
     config_ = DeviceConfig{};
 
-    if (!LittleFS.exists(CONFIG_PATH) && LittleFS.exists(CONFIG_TMP_PATH)) {
-        Serial.println(F("[config] Recovering /config.json from /config.tmp"));
-        if (!LittleFS.rename(CONFIG_TMP_PATH, CONFIG_PATH)) {
-            Serial.println(F("[config] Failed to promote /config.tmp to /config.json"));
+    // Newest first: the live file, an interrupted save's temp file, then the previous good copy.
+    // Falling back keeps localSecret (and WiFi/Firebase settings) instead of silently resetting.
+    const char *const candidates[] = {CONFIG_PATH, CONFIG_TMP_PATH, CONFIG_BAK_PATH};
+    const char *loadedFrom = nullptr;
+    for (const char *path : candidates) {
+        if (LittleFS.exists(path) && parseConfigFile(path, config_)) {
+            loadedFrom = path;
+            break;
         }
     }
 
-    if (!LittleFS.exists(CONFIG_PATH)) {
-        Serial.println(F("[config] No /config.json found; initializing defaults"));
+    if (loadedFrom == nullptr) {
+        bool hadConfig = LittleFS.exists(CONFIG_PATH);
+        if (hadConfig) {
+            // Keep the broken file for diagnosis instead of overwriting it.
+            LittleFS.remove(CONFIG_CORRUPT_PATH);
+            LittleFS.rename(CONFIG_PATH, CONFIG_CORRUPT_PATH);
+            Serial.println(F("[config] WARNING: /config.json and its backups are unreadable; kept as "
+                             "/config.corrupt and starting from defaults. A NEW localSecret will be generated "
+                             "and published to Firebase; LAN clients without cloud access must re-enter it."));
+        } else {
+            Serial.println(F("[config] No /config.json found; initializing defaults"));
+        }
+        config_ = DeviceConfig{};
         applyDefaultsAndBootstrap();
-        return true;
+        return !hadConfig;
     }
 
-    File file = LittleFS.open(CONFIG_PATH, "r");
-    if (!file) {
-        Serial.println(F("[config] Failed to open /config.json for reading"));
-        applyDefaultsAndBootstrap();
-        return false;
+    if (strcmp(loadedFrom, CONFIG_PATH) != 0) {
+        Serial.printf("[config] Recovered configuration from %s\n", loadedFrom);
     }
-
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, file);
-    file.close();
-
-    if (err) {
-        Serial.printf("[config] JSON parse error: %s; recreating defaults\n", err.c_str());
-        applyDefaultsAndBootstrap();
-        return false;
-    }
-
-    // Remove any leftover /config.tmp from an interrupted write once /config.json parses cleanly.
-    if (LittleFS.exists(CONFIG_TMP_PATH)) {
-        LittleFS.remove(CONFIG_TMP_PATH);
-    }
-
-    config_.deviceId = doc["deviceId"] | "";
-    config_.name = doc["name"] | "";
-    config_.sensorInverted = doc["sensorInverted"] | false;
-    config_.localSecret = doc["localSecret"] | "";
-    config_.apPassword = doc["apPassword"] | "";
-    config_.lastHandledCommandId = doc["lastHandledCommandId"] | "";
 
     if (LittleFS.exists(LAST_CMD_PATH)) {
         File cmdFile = LittleFS.open(LAST_CMD_PATH, "r");
@@ -177,33 +218,12 @@ bool ConfigStore::load() {
         }
     }
 
-    JsonArray networks = doc["wifiNetworks"].as<JsonArray>();
-    config_.wifiCount = 0;
-    if (!networks.isNull()) {
-        for (JsonObject net : networks) {
-            if (config_.wifiCount >= MAX_WIFI_NETWORKS) {
-                break;
-            }
-            const char *ssid = net["ssid"] | "";
-            if (strlen(ssid) == 0) {
-                continue;
-            }
-            WifiNetworkEntry &entry = config_.wifiNetworks[config_.wifiCount++];
-            entry.ssid = ssid;
-            entry.password = net["password"] | "";
-            entry.enabled = net["enabled"] | true;
-        }
-    }
-
-    JsonObject fb = doc["firebase"].as<JsonObject>();
-    if (!fb.isNull()) {
-        config_.firebase.apiKey = fb["apiKey"] | "";
-        config_.firebase.databaseUrl = fb["databaseUrl"] | "";
-        config_.firebase.email = fb["email"] | "";
-        config_.firebase.password = fb["password"] | "";
-    }
-
     applyDefaultsAndBootstrap();
+    if (strcmp(loadedFrom, CONFIG_PATH) != 0) {
+        save();  // rewrite /config.json from the recovered copy
+    } else if (LittleFS.exists(CONFIG_TMP_PATH)) {
+        LittleFS.remove(CONFIG_TMP_PATH);  // leftover from an interrupted save
+    }
     return true;
 }
 
@@ -240,21 +260,27 @@ bool ConfigStore::save() {
         return false;
     }
 
+    size_t expected = measureJson(doc);
     size_t written = serializeJson(doc, tmp);
     tmp.flush();
     tmp.close();
 
-    if (written == 0) {
+    if (written == 0 || written != expected) {
         LittleFS.remove(CONFIG_TMP_PATH);
-        Serial.println(F("[config] Failed to serialize config JSON"));
+        Serial.printf("[config] Short write of config JSON (%u/%u bytes)\n", written, expected);
         return false;
     }
 
+    // Keep the current file as the backup, then promote the temp file. A power cut at any point
+    // leaves at least one of /config.json, /config.tmp, /config.bak readable (see load()).
     if (LittleFS.exists(CONFIG_PATH)) {
-        LittleFS.remove(CONFIG_PATH);
+        LittleFS.remove(CONFIG_BAK_PATH);
+        if (!LittleFS.rename(CONFIG_PATH, CONFIG_BAK_PATH)) {
+            LittleFS.remove(CONFIG_PATH);
+        }
     }
     if (!LittleFS.rename(CONFIG_TMP_PATH, CONFIG_PATH)) {
-        Serial.println(F("[config] Failed to atomically replace /config.json"));
+        Serial.println(F("[config] Failed to promote /config.tmp to /config.json"));
         return false;
     }
 
@@ -291,10 +317,19 @@ bool ConfigStore::saveLastHandledCommandId(const String &cmdId) {
     return true;
 }
 
+bool ConfigStore::saveOrRollback(const DeviceConfig &before) {
+    if (save()) {
+        return true;
+    }
+    config_ = before;
+    return false;
+}
+
 bool ConfigStore::upsertWifiNetwork(const String &ssid, const String &password, bool enabled) {
     if (ssid.isEmpty() || ssid.length() > 32 || password.length() > 64) {
         return false;
     }
+    const DeviceConfig before = config_;
 
     for (size_t i = 0; i < config_.wifiCount; ++i) {
         if (config_.wifiNetworks[i].ssid == ssid) {
@@ -302,7 +337,7 @@ bool ConfigStore::upsertWifiNetwork(const String &ssid, const String &password, 
                 config_.wifiNetworks[i].password = password;
             }
             config_.wifiNetworks[i].enabled = enabled;
-            return save();
+            return saveOrRollback(before);
         }
     }
 
@@ -314,7 +349,7 @@ bool ConfigStore::upsertWifiNetwork(const String &ssid, const String &password, 
     entry.ssid = ssid;
     entry.password = password;
     entry.enabled = enabled;
-    return save();
+    return saveOrRollback(before);
 }
 
 bool ConfigStore::removeWifiNetwork(const String &ssid) {
@@ -322,6 +357,7 @@ bool ConfigStore::removeWifiNetwork(const String &ssid) {
         return false;
     }
 
+    const DeviceConfig before = config_;
     for (size_t i = 0; i < config_.wifiCount; ++i) {
         if (config_.wifiNetworks[i].ssid == ssid) {
             for (size_t j = i + 1; j < config_.wifiCount; ++j) {
@@ -329,7 +365,7 @@ bool ConfigStore::removeWifiNetwork(const String &ssid) {
             }
             config_.wifiNetworks[config_.wifiCount - 1] = WifiNetworkEntry{};
             config_.wifiCount--;
-            return save();
+            return saveOrRollback(before);
         }
     }
 

@@ -280,19 +280,91 @@ void hmac_compute_request_signature(
 void hmac_auth_init(HmacAuth *auth, uint32_t nonce_ttl_ms) {
     memset(auth, 0, sizeof(*auth));
     auth->nonce_ttl_ms = nonce_ttl_ms > 0U ? nonce_ttl_ms : HMAC_DEFAULT_TTL_MS;
-    auth->next_slot = 0U;
+}
+
+static void expire_slots(HmacAuth *auth, uint32_t now_ms) {
+    for (size_t i = 0U; i < HMAC_NONCE_SLOTS; ++i) {
+        HmacNonceSlot *s = &auth->slots[i];
+        if (s->active && (uint32_t)(now_ms - s->issued_at_ms) > auth->nonce_ttl_ms) {
+            s->active = false;
+        }
+    }
+}
+
+static size_t client_slot_count(const HmacAuth *auth, uint32_t client_id) {
+    size_t n = 0U;
+    for (size_t i = 0U; i < HMAC_NONCE_SLOTS; ++i) {
+        if (auth->slots[i].active && auth->slots[i].client_id == client_id) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+// Oldest active slot, optionally restricted to one client. Returns -1 if none.
+static int oldest_slot(const HmacAuth *auth, uint32_t now_ms, bool any_client, uint32_t client_id) {
+    int best = -1;
+    uint32_t best_age = 0U;
+    for (size_t i = 0U; i < HMAC_NONCE_SLOTS; ++i) {
+        const HmacNonceSlot *s = &auth->slots[i];
+        if (!s->active || (!any_client && s->client_id != client_id)) {
+            continue;
+        }
+        uint32_t age = now_ms - s->issued_at_ms;
+        if (best < 0 || age > best_age) {
+            best = (int)i;
+            best_age = age;
+        }
+    }
+    return best;
+}
+
+static size_t choose_slot(HmacAuth *auth, uint32_t now_ms, uint32_t client_id) {
+    expire_slots(auth, now_ms);
+
+    if (client_slot_count(auth, client_id) >= HMAC_MAX_NONCES_PER_CLIENT) {
+        return (size_t)oldest_slot(auth, now_ms, false, client_id);
+    }
+
+    for (size_t i = 0U; i < HMAC_NONCE_SLOTS; ++i) {
+        if (!auth->slots[i].active) {
+            return i;
+        }
+    }
+
+    // Table full: a client that already holds a nonce recycles its own oldest one.
+    if (client_slot_count(auth, client_id) > 0U) {
+        return (size_t)oldest_slot(auth, now_ms, false, client_id);
+    }
+
+    // A new client with the table full of other clients' nonces: evict from whichever client
+    // holds the most slots, so a well-behaved client with a single nonce is the last to lose it.
+    size_t heaviest_count = 0U;
+    uint32_t heaviest_client = 0U;
+    for (size_t i = 0U; i < HMAC_NONCE_SLOTS; ++i) {
+        size_t n = client_slot_count(auth, auth->slots[i].client_id);
+        if (n > heaviest_count) {
+            heaviest_count = n;
+            heaviest_client = auth->slots[i].client_id;
+        }
+    }
+    if (heaviest_count > 1U) {
+        return (size_t)oldest_slot(auth, now_ms, false, heaviest_client);
+    }
+    return (size_t)oldest_slot(auth, now_ms, true, 0U);
 }
 
 void hmac_auth_issue_nonce(
     HmacAuth *auth,
     const uint8_t random_bytes[HMAC_NONCE_BYTES],
     uint32_t now_ms,
+    uint32_t client_id,
     char out_nonce[HMAC_NONCE_HEX_LEN + 1U]) {
-    HmacNonceSlot *slot = &auth->slots[auth->next_slot];
-    auth->next_slot = (uint8_t)((auth->next_slot + 1U) % HMAC_NONCE_SLOTS);
+    HmacNonceSlot *slot = &auth->slots[choose_slot(auth, now_ms, client_id)];
 
     slot->active = true;
     slot->issued_at_ms = now_ms;
+    slot->client_id = client_id;
     hmac_bytes_to_hex(random_bytes, HMAC_NONCE_BYTES, slot->nonce);
 
     memcpy(out_nonce, slot->nonce, HMAC_NONCE_HEX_LEN + 1U);
@@ -300,6 +372,7 @@ void hmac_auth_issue_nonce(
 
 bool hmac_auth_verify_request(
     HmacAuth *auth,
+    uint32_t client_id,
     const char *secret,
     const char *method,
     const char *path,
@@ -331,7 +404,8 @@ bool hmac_auth_verify_request(
             auth->slots[i].active = false;
             continue;
         }
-        if (hmac_constant_time_equal(auth->slots[i].nonce, nonce, HMAC_NONCE_HEX_LEN)) {
+        if (auth->slots[i].client_id == client_id &&
+            hmac_constant_time_equal(auth->slots[i].nonce, nonce, HMAC_NONCE_HEX_LEN)) {
             matched_index = i;
         }
     }

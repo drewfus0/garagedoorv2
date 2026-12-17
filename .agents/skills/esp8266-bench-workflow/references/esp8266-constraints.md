@@ -15,7 +15,7 @@ Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testi
 
 ## 2. DRAM Budget (81,920 B Total)
 
-- **Static RAM:** ~37.2 KB (`~45.4%` at 2.0.0-alpha.9) across `.bss` (~27.3 KB), `.rodata` (~7.9 KB), and `.data` (~1.6 KB). Keep HTML UI and Root CA PEM bundles in `PROGMEM`, never DRAM.
+- **Static RAM:** ~37.7 KB (`~46.1%` at 2.0.0-alpha.9) across `.bss` (~27.3 KB), `.rodata` (~7.9 KB), and `.data` (~1.6 KB). Keep HTML UI and Root CA PEM bundles in `PROGMEM`, never DRAM.
 - **Dynamic Heap Stages:**
   - After `setup()`: **~37.8 KB** free
   - After WiFi STA + mDNS + `FirebaseClient` init: **~24.7 KB** free
@@ -27,6 +27,7 @@ Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testi
 - ESP8266 cannot hold both `streamSsl` (SSE) and `restSsl` (HTTPS writes) concurrently because a second BearSSL handshake requires ~14–16 KB of contiguous heap.
 - `CloudClient` pauses `streamSsl` before `restSsl` writes or token refresh, and uses `BearSSL::Session` resumption on both clients (`setBufferSizes(2048, 1024)` for `restSsl`, `(2048, 512)` for `streamSsl`).
 - **Debounced `commandAck`:** Toggle/cooldown/stale acks wait `2500 ms` (`ACK_DEBOUNCE_MS`) of quiet time before pausing SSE, keeping the SSE stream continuously hot during rapid ~1 s cloud taps. (`ota_scheduled` and `rebooting` acks flush immediately.)
+- **Config durability:** `ConfigStore::save()` writes `/config.tmp`, moves the current `/config.json` to `/config.bak`, then promotes the temp file. `load()` tries `/config.json`, `/config.tmp`, then `/config.bak`; only if all are unreadable does it keep the broken file as `/config.corrupt` and start from defaults (which generates a new `localSecret`). Config mutations roll back in memory when the save fails (`saveOrRollback`).
 - **Anti-Replay Persistence:** `ConfigStore::saveLastHandledCommandId` writes only `/last_cmd.txt` instead of re-serializing all of `/config.json` on every toggle.
 - **Real-Time Relay Guard:** `CloudClient::loop()` returns immediately while `relay_controller_is_energized()` is `true`, so no new TLS handshake starts during a pulse and the pulse is never stretched.
 - **Full-length pulse:** `relay_controller_trigger()` only *arms* the pulse. Its timer starts on the first `relay_controller_tick()`, which is the call in `syncRelayOutput()` that drives `GPIO5` `HIGH`, so work between the command and the pin write delays the pulse but never shortens it. Only `syncRelayOutput()` may call `relay_controller_tick()` (`handleWifiScan` deliberately doesn't).
