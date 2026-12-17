@@ -28,7 +28,8 @@ Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testi
 - `CloudClient` pauses `streamSsl` before `restSsl` writes or token refresh, and uses `BearSSL::Session` resumption on both clients (`setBufferSizes(2048, 1024)` for `restSsl`, `(2048, 512)` for `streamSsl`).
 - **Debounced `commandAck`:** Toggle/cooldown/stale acks wait `2500 ms` (`ACK_DEBOUNCE_MS`) of quiet time before pausing SSE, keeping the SSE stream continuously hot during rapid ~1 s cloud taps. (`ota_scheduled` and `rebooting` acks flush immediately.)
 - **Anti-Replay Persistence:** `ConfigStore::saveLastHandledCommandId` writes only `/last_cmd.txt` instead of re-serializing all of `/config.json` on every toggle.
-- **Real-Time Relay Guard:** `CloudClient::loop()` returns immediately while `relay_controller_is_energized()` is `true` so blocking TLS handshakes never stretch or swallow the `300 ms` relay pulse.
+- **Real-Time Relay Guard:** `CloudClient::loop()` returns immediately while `relay_controller_is_energized()` is `true`, so no new TLS handshake starts during a pulse and the pulse is never stretched.
+- **Known gap: pulse can be shortened.** `relay_controller_trigger()` records the pulse start time when the command arrives, but `GPIO5` only goes `HIGH` at the next `syncRelayOutput()` in `loop()`. Any work between the two (the rest of `app.loop()` after an SSE command, or sending the HTTP reply for a LAN toggle) is subtracted from the 300 ms. If that work takes ≥ 300 ms the pin never goes `HIGH` while the command is still acked `executed`. Fix by driving the pin inside the trigger path or starting the timer on the first tick.
 
 ## 4. Verified OTA over Firebase Hosting (Fastly CDN)
 
@@ -38,3 +39,4 @@ Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testi
   2. Pre-allocates its `2048`-byte `sliceBuf` on the heap **before** `BearSSL::WiFiClientSecure` and `Update.begin()` to prevent heap fragmentation.
   3. Fetches `version.json` and binary `2 KB` `Range` slices over a reused `4096/1024` Keep-Alive TLS session (so 16 KB CDN TLS records cannot overflow BearSSL).
   4. Hashes streamed bytes with BearSSL SHA-256 and aborts (`Update.end(false)`) without rebooting on any length, version, or constant-time hash mismatch.
+- **Integrity, not authenticity:** the SHA-256 comes from `version.json` on the same Hosting origin as the binary, so it catches corruption but not a malicious upload. Anyone who can deploy to Hosting can ship firmware. The images are not signed (the ESP8266 core's `Update.installSignature` RSA signing is not used).

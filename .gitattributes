@@ -1,0 +1,6 @@
+# Shell/Python scripts and the Gradle wrapper must keep LF endings so they run under
+# any bash (WSL, Linux, macOS), even when checked out on Windows with core.autocrlf=true.
+*.sh            text eol=lf
+*.py            text eol=lf
+android/gradlew text eol=lf
+*.bat           text eol=crlf

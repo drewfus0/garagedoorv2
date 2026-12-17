@@ -6,6 +6,12 @@
 - Keep commits small and focused with conventional prefixes (`fix(android):`, `feat:`, `docs:`, `chore:`).
 - Run the relevant test suites before pushing (see README "Prerequisites" and "Quickstart").
 
+## Workflow skills
+Project runbooks live in `.agents/skills/` (not auto-loaded by every agent, so read them directly):
+- `esp8266-bench-workflow/SKILL.md`: firmware edits, native tests, flashing, serial capture, LAN API bench tests.
+  Read `references/esp8266-constraints.md` before touching `firmware/src/`.
+- `garage-release-checklist/SKILL.md`: full verification (`scripts/verify-all.sh`), OTA releases, web and rules deploys.
+
 ## Local toolchain gotchas
 - Firebase emulators (rules tests) need JDK 25+; Gradle 8.13 (Android) only runs on JDK 17/21.
   Keep JDK 25 on `PATH` and point `JAVA_HOME` at JDK 17/21. Details in README "Prerequisites".
