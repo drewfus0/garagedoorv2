@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Builds the ESP32 (LOLIN D32 PRO) firmware.bin, signs it with the OTA release key, computes SHA-256
-# + exact byte size, generates <board>/version.json, rebuilds the Web PWA, stages everything into firebase/public/,
-# and optionally deploys Firebase Hosting.
+# + exact byte size, generates <board>/version.json, rebuilds the Web PWA, stages everything into firebase/public/
+# (keeping the Android update manifest /apk/latest.json), and optionally deploys Firebase Hosting.
 #
 # Usage:
 #   ./scripts/release-firmware.sh [--no-deploy] [--project <project-id>]
@@ -24,6 +24,8 @@ VERSION_H="${FIRMWARE_DIR}/include/version.h"
 PUBKEY_H="${FIRMWARE_DIR}/include/ota_signing_key.h"
 FIREBASE_TOOLS="firebase-tools@16.0.0"
 SIGNING_KEY="${OTA_SIGNING_KEY:-$HOME/.garagedoor/ota_signing_private.pem}"
+# shellcheck source=lib/apk-manifest.sh
+source "${ROOT_DIR}/scripts/lib/apk-manifest.sh"
 
 DEPLOY=true
 PROJECT_ID="rainbowgarage-v2"
@@ -100,6 +102,8 @@ SIZE="$(file_size "$SIGNED_BIN")"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # --- Web PWA (always rebuilt so a release never ships a stale web/dist) ------------------------
+# Stage /apk/latest.json first: Hosting is rebuilt from web/dist below.
+preserve_apk_manifest "$ROOT_DIR" "$PROJECT_ID"
 echo "==> Building Web PWA..."
 (cd "${ROOT_DIR}/web" && { [[ -d node_modules ]] || npm ci; } && npm run build)
 

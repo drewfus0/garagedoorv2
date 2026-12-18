@@ -15,6 +15,8 @@ HOSTING_PUBLIC="${FIREBASE_DIR}/public"
 BOARD="$(grep -E '^#define[[:space:]]+OTA_BOARD' "${ROOT_DIR}/firmware/include/version.h" | sed -E 's/.*"([^"]+)".*/\1/')"
 [[ "$BOARD" =~ ^[a-z0-9_]+$ ]] || { echo "ERROR: could not read OTA_BOARD from firmware/include/version.h" >&2; exit 1; }
 OTA_STAGE="${WEB_DIR}/public/ota/${BOARD}"
+# shellcheck source=lib/apk-manifest.sh
+source "${ROOT_DIR}/scripts/lib/apk-manifest.sh"
 
 DEPLOY=true
 ALLOW_MISSING_OTA=false
@@ -99,31 +101,8 @@ if [[ ! -f "${OTA_STAGE}/version.json" ]]; then
   fi
 fi
 
-# --- /apk/latest.json (Android update manifest, written by scripts/release-android.sh) ----------
-# The APK itself is a GitHub release asset; only the manifest lives on Hosting.
-valid_apk_manifest() {
-  grep -qE '"versionCode"[[:space:]]*:[[:space:]]*[0-9]+' "$1" && grep -qE '"url"[[:space:]]*:[[:space:]]*"https://' "$1"
-}
-
-stage_apk_manifest() {
-  rm -rf "${WEB_DIR}/public/apk"
-  mkdir -p "${WEB_DIR}/public/apk"
-  cp "$1" "${WEB_DIR}/public/apk/latest.json"
-}
-
-if [[ ! -f "${WEB_DIR}/public/apk/latest.json" ]]; then
-  APK_TMP="$(mktemp)"
-  if [[ -f "${HOSTING_PUBLIC}/apk/latest.json" ]] && valid_apk_manifest "${HOSTING_PUBLIC}/apk/latest.json"; then
-    stage_apk_manifest "${HOSTING_PUBLIC}/apk/latest.json"
-    echo "==> Preserved local Android update manifest from ${HOSTING_PUBLIC}/apk"
-  elif curl -fsSL "https://${PROJECT_ID}.web.app/apk/latest.json" -o "$APK_TMP" 2>/dev/null && valid_apk_manifest "$APK_TMP"; then
-    stage_apk_manifest "$APK_TMP"
-    echo "==> Restored live Android update manifest into web/public/apk/"
-  else
-    echo "NOTE: No Android release manifest; the web app will not offer an Android download." >&2
-  fi
-  rm -f "$APK_TMP"
-fi
+# --- /apk/latest.json (Android update manifest, see scripts/lib/apk-manifest.sh) -----------------
+preserve_apk_manifest "$ROOT_DIR" "$PROJECT_ID"
 
 echo "==> Building Web PWA..."
 (cd "$WEB_DIR" && npm run build)
