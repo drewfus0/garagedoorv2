@@ -55,6 +55,19 @@ VERSION="$(grep -E '^#define[[:space:]]+FIRMWARE_VERSION' "$VERSION_H" | sed -E 
 BOARD="$(grep -E '^#define[[:space:]]+OTA_BOARD' "$VERSION_H" | sed -E 's/.*"([^"]+)".*/\1/')"
 [[ "$BOARD" =~ ^[a-z0-9_]+$ ]] || fail "Failed to extract a valid OTA_BOARD from $VERSION_H"
 
+# --- Bootstrap credential preflight ------------------------------------------------------------
+# OTA images are publicly downloadable from Hosting, and secrets.h is compiled into them. Bootstrap
+# WiFi/Firebase logins are for USB-flashing a bench board only; provision a device over LAN instead
+# (scripts/configure-device-cloud.sh), which stores the login on the device, not in the image.
+SECRETS_H="${FIRMWARE_DIR}/include/secrets.h"
+if [[ -f "$SECRETS_H" ]]; then
+  for key in BOOTSTRAP_WIFI_SSID BOOTSTRAP_WIFI_PASSWORD BOOTSTRAP_FIREBASE_EMAIL BOOTSTRAP_FIREBASE_PASSWORD; do
+    if grep -qE "^#define[[:space:]]+${key}[[:space:]]+\"[^\"]+\"" "$SECRETS_H"; then
+      fail "${key} is set in firmware/include/secrets.h; it would be published inside the public OTA image. Set it to \"\" (devices keep their stored login)."
+    fi
+  done
+fi
+
 # --- Signing key preflight -------------------------------------------------------------------
 [[ -f "$SIGNING_KEY" ]] || fail "OTA signing key not found at $SIGNING_KEY (set OTA_SIGNING_KEY). Without it devices reject the update."
 WORK_DIR="$(mktemp -d)"
