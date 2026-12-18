@@ -54,10 +54,13 @@ struct CloudClient::Impl {
 
 // An RTDB REST error body ({"error":"Permission denied"} with HTTP 401). FirebaseClient can hand such a
 // body over as data, so a read is only a success when isError() is false AND the body is not an error.
+// A missing node reads as "null", never as an empty body, so an empty body is a failed request too:
+// on a 401, FirebaseClient reports an empty result first and the error only afterwards
+// (seen on 2.1.0-alpha.12/13 serial logs).
 static bool isRtdbErrorBody(const String &payload) {
     String p = payload;
     p.trim();
-    return p.startsWith("{\"error\"");
+    return p.length() == 0 || p.startsWith("{\"error\"");
 }
 
 static void onFirebaseResult(AsyncResult &aResult) {
@@ -189,6 +192,7 @@ void CloudClient::stop() {
     adoptBusy_ = false;
     adoptApproved_ = false;
     adoptNameDone_ = false;
+    adoptProbeOk_ = 0;
     adoptPostAtMs_ = 0;
     stopped_ = true;
     ready_ = false;
@@ -920,6 +924,12 @@ void CloudClient::onAdoptionResult(const String &tag, const String *payload, con
         return;
     }
     adoptBusy_ = false;
+    if (payload == nullptr && tag == "adoptProbe") {
+        // A refusal may arrive after a result was already reported: it always wins.
+        adoptApproved_ = false;
+        adoptProbeOk_ = 0;
+        adoptNameDone_ = false;
+    }
     if (tag == "adoptPost") {
         if (payload != nullptr) {
             Serial.println(F("[adopt] Posted the pending adoption record"));
@@ -927,8 +937,12 @@ void CloudClient::onAdoptionResult(const String &tag, const String *payload, con
         // Failure is normal until an admin opens an invite (or once the record already exists).
     } else if (tag == "adoptProbe") {
         if (payload != nullptr) {
-            adoptApproved_ = true;  // our own subtree is readable: the admin mapped this account
-            Serial.println(F("[adopt] Adopted by an admin"));
+            // Our own subtree is readable: the admin mapped this account. Two clean reads in a row
+            // (10 s apart) before acting, so a late refusal can still cancel it.
+            if (++adoptProbeOk_ >= 2) {
+                adoptApproved_ = true;
+                Serial.println(F("[adopt] Adopted by an admin"));
+            }
         }
     } else if (tag == "adoptName") {
         char value[65];

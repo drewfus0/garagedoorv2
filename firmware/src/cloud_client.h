@@ -137,6 +137,7 @@ private:
     bool adoptBusy_ = false;
     uint32_t adoptBusyAtMs_ = 0;
     bool adoptApproved_ = false;
+    uint8_t adoptProbeOk_ = 0;
     String adoptName_;
     bool adoptNameDone_ = false;
     bool restartRequested_ = false;
