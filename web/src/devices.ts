@@ -27,11 +27,26 @@ export interface DeviceCommandAck {
   handledAtSec?: number;
 }
 
+export interface DeviceCommand {
+  id?: string;
+  action?: string;
+  requestedBy?: string;
+}
+
+/** Latest toggle the device received over its LAN API (written by the device). */
+export interface DeviceLocalToggle {
+  status?: "executed" | "cooldown";
+  from?: string;
+  atSec?: number;
+}
+
 export interface DeviceRecord {
   id: string;
   meta?: DeviceMeta;
   state?: DeviceState;
   commandAck?: DeviceCommandAck;
+  command?: DeviceCommand;
+  localToggle?: DeviceLocalToggle;
   localSecret?: string;
   accessLevel: DeviceAccessLevel;
 }
@@ -62,6 +77,8 @@ export function subscribeDevicesForAccess(
             meta: value?.meta,
             state: value?.state,
             commandAck: value?.commandAck,
+            command: value?.command,
+            localToggle: value?.localToggle,
             localSecret: value?.localSecret,
             accessLevel: "manage_users" as DeviceAccessLevel,
           }))
@@ -144,6 +161,28 @@ export function subscribeDevicesForAccess(
         (snap) => {
           const val = (snap.val() as DeviceCommandAck | null) ?? undefined;
           updateField((cur) => ({ ...cur, commandAck: val }));
+        },
+        handleErr
+      )
+    );
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/command`),
+        (snap) => {
+          const val = (snap.val() as DeviceCommand | null) ?? undefined;
+          updateField((cur) => ({ ...cur, command: val }));
+        },
+        handleErr
+      )
+    );
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/localToggle`),
+        (snap) => {
+          const val = (snap.val() as DeviceLocalToggle | null) ?? undefined;
+          updateField((cur) => ({ ...cur, localToggle: val }));
         },
         handleErr
       )

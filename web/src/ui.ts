@@ -1,4 +1,5 @@
 import type { DeviceAction, DeviceRecord } from "./devices";
+import { isFreshToggle, latestToggle, TOGGLE_STATUS_SHOW_MS } from "./toggleActivity";
 import {
   canManageUsersLevel,
   canOtaRebootLevel,
@@ -81,6 +82,10 @@ interface DeviceCardHandle {
   doorBannerEl: HTMLElement;
   doorTextEl: HTMLElement;
   doorCueEl: HTMLElement;
+  toggleStatusEl: HTMLElement;
+  /** Toggle events already handled, so each "toggled by" status shows once. */
+  shownToggleKeys: Set<string>;
+  toggleStatusTimer: number | undefined;
   lastSeenDd: HTMLElement;
   firmwareDd: HTMLElement;
   ipDd: HTMLElement;
@@ -157,7 +162,10 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
 
   secondaryWrap.append(otaBtn, rebootBtn, rotateBtn, copyBtn);
   actionsWrap.append(toggleBtn, secondaryWrap);
-  card.append(top, doorBannerEl, dl, actionsWrap);
+  const toggleStatusEl = el("div", "toggle-status");
+  toggleStatusEl.hidden = true;
+  toggleStatusEl.setAttribute("role", "status");
+  card.append(top, doorBannerEl, toggleStatusEl, dl, actionsWrap);
 
   const handle: DeviceCardHandle = {
     card,
@@ -166,6 +174,9 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
     doorBannerEl,
     doorTextEl,
     doorCueEl,
+    toggleStatusEl,
+    shownToggleKeys: new Set<string>(),
+    toggleStatusTimer: undefined,
     lastSeenDd,
     firmwareDd,
     ipDd,
@@ -209,12 +220,33 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   return handle;
 }
 
+export interface ToggleStatusContext {
+  myUid: string | undefined;
+  /** uid -> name, for viewers allowed to list users (admins, managers). */
+  userNames: Map<string, string>;
+}
+
+/** Shows who toggled the door for TOGGLE_STATUS_SHOW_MS after each new, just-now successful toggle. */
+function patchToggleStatus(handle: DeviceCardHandle, device: DeviceRecord, ctx: ToggleStatusContext, nowMs: number): void {
+  const event = latestToggle(device, ctx.myUid, ctx.userNames);
+  if (!event || handle.shownToggleKeys.has(event.key)) return;
+  handle.shownToggleKeys.add(event.key);
+  if (!isFreshToggle(event, nowMs)) return;
+  handle.toggleStatusEl.textContent = `✓ ${event.label}`;
+  handle.toggleStatusEl.hidden = false;
+  window.clearTimeout(handle.toggleStatusTimer);
+  handle.toggleStatusTimer = window.setTimeout(() => {
+    handle.toggleStatusEl.hidden = true;
+  }, TOGGLE_STATUS_SHOW_MS);
+}
+
 function patchDeviceCard(
   handle: DeviceCardHandle,
   device: DeviceRecord,
   cooldownUntilByDevice: Map<string, number>,
   actions: DeviceCardActions,
-  nowMs: number
+  nowMs: number,
+  toggleCtx: ToggleStatusContext
 ): void {
   const name = device.meta?.name || `Garage ${device.id}`;
   handle.deviceName = name;
@@ -256,6 +288,8 @@ function patchDeviceCard(
   if (handle.ipDd.textContent !== ip) handle.ipDd.textContent = ip;
   if (handle.rssiDd.textContent !== wifi) handle.rssiDd.textContent = wifi;
 
+  patchToggleStatus(handle, device, toggleCtx, nowMs);
+
   if (device.commandAck?.status) {
     const ackTime = device.commandAck.handledAtSec
       ? timeFormatter.format(new Date(device.commandAck.handledAtSec * 1000))
@@ -296,7 +330,8 @@ export function renderDevices(
   emptyEl: HTMLElement,
   devices: DeviceRecord[],
   cooldownUntilByDevice: Map<string, number>,
-  actions: DeviceCardActions
+  actions: DeviceCardActions,
+  toggleCtx: ToggleStatusContext = { myUid: undefined, userNames: new Map() }
 ): void {
   if (devices.length === 0) {
     container.replaceChildren();
@@ -328,7 +363,7 @@ export function renderDevices(
   const nowMs = Date.now();
   devices.forEach((device, index) => {
     const handle = existingById.get(device.id) ?? createDeviceCard(device.id, actions);
-    patchDeviceCard(handle, device, cooldownUntilByDevice, actions, nowMs);
+    patchDeviceCard(handle, device, cooldownUntilByDevice, actions, nowMs, toggleCtx);
 
     const currentAtIndex = container.children[index] as HTMLElement | undefined;
     if (currentAtIndex !== handle.card) {

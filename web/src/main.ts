@@ -337,6 +337,9 @@ function rerenderDevices(): void {
         .then(() => showStatus(`Copied localSecret for ${deviceName}.`))
         .catch(() => showStatus("Could not access clipboard."));
     },
+  }, {
+    myUid: currentUser?.uid,
+    userNames: new Map(latestUsers.map((u) => [u.uid, u.displayName || u.email || "another user"])),
   });
 }
 
