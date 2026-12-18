@@ -49,6 +49,18 @@
       "name": "Main Garage"
     }
   },
+  "adoptionInvites": {
+    "<deviceId>": { "expiresAtMs": 1730003600000, "createdBy": "<adminUid>" }
+  },
+  "pendingAdoptions": {
+    "<deviceId>": {
+      "uid": "<self-registered device uid>",
+      "proof": "<64-hex HMAC of the sticker password>",
+      "createdAtMs": 1730000400000,
+      "ip": "192.168.1.130",
+      "firmwareVersion": "2.1.0-alpha.11"
+    }
+  },
   "accessRequests": {
     "<requesterUid>": {
       "email": "requester@example.com",
@@ -142,6 +154,35 @@ Each user gets their own LAN key, issued by the device after it checks that user
    `lan_rechecked`.
 
 A factory reset (either hold) deletes every stored key.
+
+### Self-Registering Adoption (firmware 2.1.0-alpha.11+)
+
+A device built with the project's API key and database URL (`BOOTSTRAP_FIREBASE_API_KEY`/`_DB_URL` in
+`secrets.h`) enrolls itself once an admin opens a window for it:
+
+1. **Invite.** An admin writes `/adoptionInvites/{deviceId}: { expiresAtMs, createdBy }` (web: User
+   Management > Adopt a Device; Android: Add device > "Or: adopt a device set up from its own page"). At
+   most 24 h ahead; apps offer 15 min, 1 h (default), 4 h and 24 h.
+2. **WiFi.** Anyone joins `GarageDoor-<id>` with the sticker password; the device's own page fills in its
+   setup secret and saves the home WiFi.
+3. **Register.** On the home WiFi, an unenrolled device generates an email/password login and creates the
+   account with the Auth REST `signUp` call (`registered` flag in its config; `EMAIL_EXISTS` after a power
+   cut means sign in instead).
+4. **Pending record.** Every 30 s it tries to create `/pendingAdoptions/{deviceId}: { uid, proof,
+   createdAtMs: now, ip, firmwareVersion }`. Rules allow this only while the invite is open, only as a new
+   record, only with `uid === auth.uid`, and not from an account already mapped to a device.
+   `proof = hex(HMAC-SHA256(setupWifiPassword, "adopt\n" + deviceId + "\n" + uid))`.
+5. **Approve.** The admin's app recomputes the proof from the sticker password (kept only in that app's
+   memory) and refuses to approve a mismatch. Approval is one update: `accessControl/devices/{uid}`,
+   `accessControl/deviceOwners/{deviceId}` (replacing and unmapping a previous account for the same board),
+   `deviceDirectory/{deviceId}: { name }`, and the invite and record deleted. Reject deletes both.
+6. **Live.** Every 10 s the device tries to read `/devices/{deviceId}/meta`; once that works the admin has
+   mapped it. It takes its name from `deviceDirectory`, saves `adopted`, and starts normal cloud sync.
+
+Until adopted, the device counts as unenrolled: its setup network stays up and `localSecret` keeps full
+access. A login handed over by the app's own enrollment flow (`POST /api/v1/device`) counts as registered
+and adopted. Admin apps delete expired invites and records older than a day when they load (no Cloud
+Functions on the Spark plan).
 
 ### LAN Secret Rotation (`rotate_secret`)
 - Admins and `manage_users` (on that device) can send `action: "rotate_secret"`. The device generates a new random 64-hex `localSecret`, saves it to flash, switches to it immediately (no grace period), acks `status: "secret_rotated"` (or `"error"` if the save failed), and uploads it to `/devices/{deviceId}/localSecret`, retrying every 30 s until the write succeeds.

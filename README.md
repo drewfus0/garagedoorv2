@@ -100,7 +100,14 @@ pio run -e lolin_d32_pro
    the home WiFi until it is enrolled again. Let go after 10 s (LED fast blink) to wipe everything. Enrolling the same
    board again replaces its old Firebase account's mapping.
 
-The web app can't do this: an HTTPS page can't call a device's plain-HTTP LAN address.
+**Or let the device enroll itself** (firmware built with `BOOTSTRAP_FIREBASE_API_KEY`/`_DB_URL` set): open
+an adoption window for its device ID and sticker password (web: User Management > Adopt a Device; Android:
+Add device > "Or: adopt a device set up from its own page"), join `GarageDoor-<id>` from any phone or laptop,
+save your home WiFi on the page that opens, then approve the device when it appears. This works from the web
+app too, because every step after WiFi goes through Firebase. Details: `docs/API_SPEC.md` ("Self-Registering
+Adoption").
+
+The Android flow above talks to the device directly, which an HTTPS web page can't do.
 
 Manual fallback (no Android): create the account in the Firebase console, add `/accessControl/devices/<uid>` =
 `"<deviceId>"` and `/accessControl/deviceOwners/<deviceId>` = `"<uid>"`, and push the login over the LAN:

@@ -168,9 +168,16 @@ The admin's app derives the expected value from the sticker password the admin t
 
 RTDB rules have no `numChildren()`, so a "max 4 outstanding" cap would need fixed slots and expiry. The invite window makes that unnecessary: outside a window no client can write at all.
 
+### As built
+
+- The device has no `status` field to update. It learns that it was approved by trying to read its own `/devices/{id}/meta` every 10 s; that read only works once the mapping exists. Pending records are create-only.
+- After approval the device takes its name from `deviceDirectory/{id}` (the admin names it while approving) and starts normal cloud sync; apps then request LAN keys as in Proposal A.
+- The sticker password stays in the admin app's memory. Resuming on another phone or in the web app asks for it again before the proof can be checked.
+- The project's API key and database URL come from `BOOTSTRAP_FIREBASE_API_KEY`/`_DB_URL` in `secrets.h` (gitignored, like the rest of the release config).
+
 ### Resuming and cleanup
 
-- The `status` field (`wifi_joined`, `registered`, `approved`, `active`) lets either app pick the flow up at any point.
+- The invite and the pending record live in Firebase, so either app can pick the flow up at any point.
 - Without Cloud Functions there's no automatic expiry, so admin clients delete expired invites and pending records whenever they load.
 - A device whose flash is wiped registers a new uid. Approving it replaces the old account's mapping in the same update, as phase 1's Android enrollment already does.
 
@@ -201,7 +208,7 @@ Ship in four phases, each releasable alone; the quick wins in phase 1 don't depe
 
 1. **Quick wins (done 2026-12-18).** Add the factory-reset touch pad, the `deviceOwners` rule refusing a second uid for a mapped deviceId, and an automatic `rotate_secret` when enrollment completes. Level checks on the LAN API have to wait for phase 2: a shared secret carries no identity, so the device can't tell an `ota_reboot` caller from an admin.
 2. **Per-user keys alongside `localSecret` (done 2026-12-18).** Add key requests, `lanKeys`, device-side access checks, `lan_recheck`, the `X-User` header and level checks, and bump `apiVersion` to 2. The device accepts both credentials. Android prefers the user key whenever the device has issued one.
-3. **Self-registering adoption.** Add invites, pending records, the proof check, and the captive-portal WiFi page. Keep the current Android flow as a fallback until the new one has been bench-tested.
+3. **Self-registering adoption (in progress).** Add invites, pending records, the proof check, and the captive-portal WiFi page. Keep the current Android flow as a fallback until the new one has been bench-tested.
 4. **Remove `localSecret`.** Once user keys are confirmed working on the bench device, drop the shared secret, its rules node, `rotate_secret`, and the rotation code in `web/src/users.ts` and `SecretRotation.kt`.
 
 Phase 1 was verified on the bench device: OTA to 2.1.0-alpha.8, a 3 s touch-pad reset (device came back unenrolled on the home WiFi), re-enrollment from Android 2.0.8 (the old account's mapping was replaced atomically and `deviceOwners` updated), and `rotate_secret` acknowledged as `secret_rotated`. The 10 s full reset has not been bench-tested yet.
