@@ -6,7 +6,7 @@ Design doc, 2026-12-18. Living copy: <https://claude.ai/artifact/FmMWcnEMqmVVJtX
 
 Replace the single shared `localSecret` with a LAN key per user, minted by the device, and let a device register itself for adoption so either app can finish setup.
 
-- **Per-user LAN keys.** Removing a user deletes only their key, with no secret rotation. `toggle` users gain LAN control, and the LAN API starts enforcing access levels.
+- **Per-user LAN keys.** The device issues each user their own key after checking their access in Firebase itself. Removing a user deletes only their key, with no secret rotation. `toggle` users gain LAN control, and the LAN API enforces access levels.
 - **`localSecret` retired.** A one-time setup token covers the bootstrap, and a factory-reset touch pad covers recovery.
 - **Self-service adoption.** The device creates its own Firebase account and posts a pending record during an admin-opened window. A proof keyed by the sticker's setup WiFi password lets the approving admin confirm the record came from the real device. Web or Android can then approve or resume it.
 
@@ -49,25 +49,33 @@ The web app cannot do any LAN step: it is served over HTTPS, so browsers block r
 
 ## Proposal A: per-user LAN keys
 
-The device creates and stores a random 32-byte key for each user who has access. It publishes each key where only that user can read it, and checks a user header on every LAN request.
+The device creates and stores a random 32-byte key for each user who has access. Before issuing, changing or keeping a key, it checks that user's access in `/accessControl` itself. Each key is published where only that user can read it, and every LAN request names its user.
+
+An earlier draft had the apps keep a `lanGrants` mirror of the grants in sync. That was dropped: database rules skip validation on deletes, so they can't force the mirror to shrink when access is removed. A buggy or old client could then leave a removed user with a working key. With the device reading the source itself, a missing or stale entry can only deny access.
 
 ### Data model
 
 | Path | Writer | Reader | Content |
 | --- | --- | --- | --- |
-| `/devices/{id}/lanGrants/{uid}` | Admins and `manage_users`, in the same multi-path update as the `accessControl` change | The device | `"toggle"`, `"ota_reboot"`, `"manage_users"` or `"admin"` |
-| `/devices/{id}/lanKeys/{uid}` | The device | That uid only (`auth.uid === $uid`) | 64-hex key |
+| `/devices/{id}/lanKeyRequests/{uid}` | That user, with a grant on the device or as admin | The device (deletes it once handled) | Server timestamp |
+| `/devices/{id}/lanKeys/{uid}` | The device | That uid only (admins see all of `/devices`) | 64-hex key |
+| `/accessControl/users/{uid}/role` | Unchanged | Admins, managers, that user, and any device | `admin` / `member` |
+| `/accessControl/users/{uid}/devices/{id}` | Unchanged | As before, plus device `{id}` | That user's grant on this device |
 
-The device can't read `/accessControl/users` without exposing every user's email, so `lanGrants` mirrors the grants it needs. Rules make the mirror match its source: a level is valid only if it equals `accessControl/users/{uid}/devices/{id}`, and `"admin"` only if that user is a global admin. This is the same cross-check pattern the `managers` index already uses. Global admins get one mirror entry per device, including devices adopted later.
+The device can read a user's role and that user's grant on itself, but not emails or grants on other devices.
 
 ### Device behaviour
 
-1. Listen on `lanGrants`. For each new uid, generate a random key, save `{uid, level, key}` to flash, then write the key to `lanKeys/{uid}`. Retry the write every 30 s until it succeeds, as `rotate_secret` does today.
-2. When a level changes, update the stored level and keep the key.
-3. When a uid is removed, delete its stored key. If that user is granted access again later, they get a new random key, so a copy still cached on a phone stops working.
-4. A failed flash write rolls back in memory (`saveOrRollback`), so the device never runs with keys that aren't on flash.
+1. Every 30 s, read `lanKeyRequests`. For each uid, read its role and its grant on this device. The level is `admin` for an admin role, otherwise the grant.
+2. If there's no access, delete any stored key, both on the device and in `lanKeys`. With access and no key, generate one, save `{uid, level, key}` to flash, publish it, and delete the request. With access and an existing key, update the stored level if it changed, and republish the key if the user asked for it.
+3. Re-check every stored key at boot, every 5 minutes, and immediately on a `lan_recheck` command. A failed read keeps the current key, so a network blip doesn't lock anyone out.
+4. A failed flash write rolls back that one entry in memory, so a key never works unless it is on flash. A factory reset deletes every key.
 
-Storage is small: about 100 bytes per user, so 50 users fit in about 5 KB of the 128 KB LittleFS partition.
+Up to 32 users fit; the table takes about 6 KB of RAM and a small file in LittleFS.
+
+### Revocation
+
+When an app lowers or removes someone's access, including demoting an admin, it sends `lan_recheck` to each affected device. The device revokes or downgrades that user's key within seconds. If the command is lost, the 5-minute re-check catches it. This is the same pattern as `rotate_secret` today, and both commands are sent where both apply.
 
 ### LAN request format
 
@@ -79,7 +87,7 @@ X-Nonce: <nonce>
 X-Signature: HMAC-SHA256(key[uid], METHOD\nPATH\nNONCE\nUID\nBODY)
 ```
 
-Including the uid in the signed message stops one user's signature being replayed under another uid.
+Including the uid in the signed message stops one user's signature being replayed under another uid. An unknown uid gets the same `401` as a bad signature.
 
 ### Level checks on the LAN API
 
@@ -89,13 +97,15 @@ Including the uid in the signed message stops one user's signature being replaye
 | `POST /api/v1/ota/update` | `ota_reboot` |
 | `GET/POST/DELETE /api/v1/wifi/*`, `POST /api/v1/device` | `manage_users` |
 
-A call below the required level returns `403 insufficient_level`. After a LAN toggle, the device writes the caller's uid to `localToggle` alongside the IP.
+A call below the required level returns `403 insufficient_level`. During the migration, the shared `localSecret` still works: it has full access while the device is unenrolled (setup), and counts as `ota_reboot` once enrolled. That already closes the gap where any secret holder could repoint the device's Firebase login. After a LAN toggle, the device writes the caller's uid to `localToggle` alongside the IP.
 
 ### Client behaviour
 
-- Both apps read `/devices/{id}/lanKeys/{auth.uid}` and cache it the way Android caches `localSecret` today, in the Keystore-backed `PrefsSecretStore`.
-- User-management screens write `lanGrants` in the same update as each grant change. The rotation logic in `web/src/users.ts` and `SecretRotation.kt` is removed once the migration finishes.
-- A `401` on the LAN still falls back to the cloud. An unknown outcome is never retried.
+- Android reads `/devices/{id}/lanKeys/{uid}`, caches it in the Keystore-backed `PrefsSecretStore`, and prefers it over the shared secret. A key the device revokes disappears from Firebase, and the cached copy is dropped too.
+- When the app sees a device without a key for this user, it writes a key request once per session.
+- `toggle` users get LAN control for the first time.
+- A `401` on the LAN still falls back to the cloud, and so does a `403`, since the device rejected the request before acting. An unknown outcome is never retried.
+- The web app has no LAN access; it only sends `lan_recheck` after access changes.
 
 ## Proposal B: retire localSecret
 
@@ -103,7 +113,7 @@ Once per-user keys exist, `localSecret` loses its permanent job as the LAN crede
 
 | Job | Today | Replacement |
 | --- | --- | --- |
-| Setup bootstrap | The unenrolled device serves `localSecret` at `/api/v1/setup/secret` to setup-AP clients; it stays valid forever | A setup token with the same AP-only, unenrolled-only gate. It works only for the WiFi and setup endpoints and is erased when the first `lanGrants` entry arrives |
+| Setup bootstrap | The unenrolled device serves `localSecret` at `/api/v1/setup/secret` to setup-AP clients; it stays valid forever | A setup token with the same AP-only, unenrolled-only gate. It works only for the WiFi and setup endpoints and is erased when the device issues its first per-user key |
 | Recovery and offline installs | Reflash with `BENCH_PRINT_SECRETS` and read over UART | A capacitive touch pad on GPIO13 (the board has no BOOT button). Hold 3 s: forget the Firebase login and keys, keep WiFi. Hold 10 s: also forget WiFi and settings. Acts on release; a hold over 30 s is ignored |
 
 The trust anchor doesn't change. Only someone who knows the sticker's setup WiFi password, derived from `FACTORY_AP_SALT`, can join the setup network of an unenrolled device.
@@ -126,8 +136,8 @@ sequenceDiagram
     S->>D: 2 home WiFi over setup AP
     D->>F: 3 sign up, get uid
     D->>F: 4 pending record + proof
-    A->>F: 5 check proof, approve (writes mapping + lanGrants)
-    F->>D: 6 mapping now readable; device mints LAN keys
+    A->>F: 5 check proof, approve (writes mapping)
+    F->>D: 6 mapping now readable; device goes live
 ```
 
 The admin does steps 1 and 5; the device does 3, 4 and 6 by itself. Step 5 is where the sticker password proves the pending record came from the real device.
@@ -138,8 +148,8 @@ The admin does steps 1 and 5; the device does 3, 4 and 6 by itself. Step 5 is wh
 2. **WiFi from the setup page.** Any phone or laptop joins the setup AP through normal OS WiFi settings. The captive-portal page collects the home WiFi details. The device joins the home network.
 3. **Device registers itself.** It calls the Firebase Auth REST `signUp` endpoint with an API key and database URL compiled into firmware. Both values are public config. Email/password sign-up is already enabled, because the Android app creates device accounts client-side.
 4. **Device posts a pending record.** `/pendingAdoptions/{deviceId}: {uid, ip, fw, proof, status, createdAtMs}`.
-5. **Admin approves.** The app checks `proof`, the admin names the device, and one multi-path update writes `accessControl/devices/{uid}`, `accessControl/deviceOwners/{deviceId}`, `deviceDirectory/{deviceId}`, the admin entries in `lanGrants`, and deletes the invite and the pending record.
-6. **Device goes live.** The device notices it can read `/devices/{id}` and starts normal operation, then mints LAN keys from `lanGrants` (Proposal A).
+5. **Admin approves.** The app checks `proof`, the admin names the device, and one multi-path update writes `accessControl/devices/{uid}`, `accessControl/deviceOwners/{deviceId}` and `deviceDirectory/{deviceId}`, and deletes the invite and the pending record.
+6. **Device goes live.** The device notices it can read `/devices/{id}` and starts normal operation. Apps then request LAN keys as in Proposal A.
 
 ### Proof of the real device
 
@@ -166,11 +176,11 @@ RTDB rules have no `numChildren()`, so a "max 4 outstanding" cap would need fixe
 
 ## Trade-offs
 
-The gains come mostly from Proposal A; the main cost is that the `lanGrants` mirror must stay in step with `accessControl`.
+The gains come mostly from Proposal A; its main cost is the device's extra Firebase reads: one poll every 30 s plus two reads per user per re-check.
 
 | Proposal | Pros | Cons |
 | --- | --- | --- |
-| A: per-user LAN keys | Revoking one user affects no one else; `toggle` users get LAN control; LAN API enforces levels; `localToggle` records the uid; rotation logic in two clients goes away | Mirror plus rules cross-check to maintain; admins must be mirrored into every device; more firmware (key table, listener, write-back); revocation still waits for the device to be online; old apps need a migration period |
+| A: per-user LAN keys | Revoking one user affects no one else; `toggle` users get LAN control; LAN API enforces levels; `localToggle` records the uid; the device checks access itself, so stale data can only deny; rotation logic in two clients goes away | More firmware (key table, polling, write-back); revocation waits for the device to be online (and up to 5 minutes if a `lan_recheck` is lost); admins can read everyone's keys; legacy `true` admins get no key |
 | B: retire localSecret | No long-lived shared credential; a real recovery path replaces UART reflashing | Factory reset is a physical attack surface (anyone at the board can wipe it, though not open the door); setup token is a second code path during migration |
 | C: self-registering adoption | Web can adopt; any client can resume; no orphaned accounts; the device password never leaves the device; no writes outside an admin window | Firebase config compiled into firmware; device needs Auth REST sign-up code; sticker password must be typed into the app; a stale invite window is a short spoofing window that the proof check closes |
 
@@ -183,13 +193,14 @@ The gains come mostly from Proposal A; the main cost is that the `lanGrants` mir
 | Public pending writes capped at 4 fixed slots | Rules can't count children, so slots plus expiry are needed. A spammer can keep all slots full. The invite window blocks unsolicited writes instead |
 | Admin creates the device account (today's flow) with Firebase tracking progress | The login must still reach the device over the LAN, which the web app can't do |
 | Keep one shared secret but add per-endpoint checks | Fixes the escalation but still revokes everyone at once and still keeps `toggle` users off the LAN |
+| Apps keep a `lanGrants` mirror the device reads | Rules can't force the mirror to shrink on deletes, so a buggy write could leave a removed user with LAN access; the device reading `/accessControl` can only fail closed |
 
 ## Rollout
 
 Ship in four phases, each releasable alone; the quick wins in phase 1 don't depend on the redesign.
 
 1. **Quick wins (done 2026-12-18).** Add the factory-reset touch pad, the `deviceOwners` rule refusing a second uid for a mapped deviceId, and an automatic `rotate_secret` when enrollment completes. Level checks on the LAN API have to wait for phase 2: a shared secret carries no identity, so the device can't tell an `ota_reboot` caller from an admin.
-2. **Per-user keys alongside `localSecret`.** Add `lanGrants`, `lanKeys`, the `X-User` header and level checks, and bump `apiVersion` to 2 in `/info`. The device accepts both schemes. Clients prefer the user key when the device reports API 2.
+2. **Per-user keys alongside `localSecret` (in progress).** Add key requests, `lanKeys`, device-side access checks, `lan_recheck`, the `X-User` header and level checks, and bump `apiVersion` to 2. The device accepts both credentials. Android prefers the user key whenever the device has issued one.
 3. **Self-registering adoption.** Add invites, pending records, the proof check, and the captive-portal WiFi page. Keep the current Android flow as a fallback until the new one has been bench-tested.
 4. **Remove `localSecret`.** Once user keys are confirmed working on the bench device, drop the shared secret, its rules node, `rotate_secret`, and the rotation code in `web/src/users.ts` and `SecretRotation.kt`.
 
@@ -205,5 +216,6 @@ Each phase follows the usual release path: native tests, rules tests on the emul
 | What a reset clears | Hold 3 s: reset and keep WiFi. Hold 10 s or more: reset everything, including WiFi |
 | Firebase sign-up quota for bench re-enrollments | Not a concern; it happens only a few times |
 | Adoption window length | Configurable, default 1 hour |
-| Global admins in `lanGrants` | One mirror entry per device |
+| Global admins in `lanGrants` | Superseded: there is no mirror; the device reads each user's role, so admins get a key on every device they ask |
+| Notify the device when grants change | Yes: apps send `lan_recheck` to each device where someone's access went down |
 | When to drop `localSecret` | After user keys are confirmed working on the bench device, the only installed device |

@@ -88,7 +88,14 @@
       "localToggle": {
         "status": "executed",
         "from": "192.168.1.42",
-        "atSec": 1730000200
+        "atSec": 1730000200,
+        "uid": "<userUid, when a per-user LAN key was used>"
+      },
+      "lanKeyRequests": {
+        "<userUid>": 1730000300000
+      },
+      "lanKeys": {
+        "<userUid>": "<64-char-hex per-user key>"
       },
       "localSecret": "<64-char-hex-secret>"
     }
@@ -103,12 +110,38 @@
 - **Per-Device Members** (`accessControl/users/{uid}/role === "member"`) have a hierarchical access level per device under `devices/{deviceId}`:
   - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, `localToggle`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
   - `"ota_reboot"`: everything in `"toggle"`, plus read `localSecret` and write `action: "ota_update" | "reboot"`.
-  - `"manage_users"`: everything in `"ota_reboot"`, plus write `action: "rotate_secret"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
+  - `"manage_users"`: everything in `"ota_reboot"`, plus write `action: "rotate_secret" | "lan_recheck"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
 - **`/deviceDirectory`** is readable by any signed-in user on purpose: it lists device names so people can pick a door when requesting access. Rules only allow a `name` field there; nothing else about a device is exposed.
 - **Manager index consistency:** a manager can only lower or remove someone's `manage_users` grant in the same update that deletes the matching `/accessControl/managers/{uid}/{deviceId}` entry, so no stale entry keeps read access to the user list. Admin writes aren't constrained this way (admins can read everything anyway), but both clients clean up the index.
 - **Authenticated non-allowlisted users** can read their own `/accessControl/users/{uid}` and create/update/delete their own `/accessRequests/{uid}`.
-- Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, `localToggle`, and `localSecret`.
-- **`localToggle`** is the latest toggle received over the LAN API (`POST /api/v1/toggle`), written by the device after the pulse: `status` (`executed` or `cooldown`), the requester's IP in `from`, and `atSec`. A newer LAN toggle replaces it. The LAN API has no user identity (anyone holding the shared `localSecret`), so only the IP is recorded.
+- Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, `localToggle`, `localSecret`, and `lanKeys` (plus delete `lanKeyRequests`). They can also read any user's `/accessControl/users/{uid}/role` and that user's grant on themselves, to check LAN key access.
+- **`localToggle`** is the latest toggle received over the LAN API (`POST /api/v1/toggle`), written by the device after the pulse: `status` (`executed` or `cooldown`), the requester's IP in `from`, `atSec`, and `uid` when the caller used a per-user LAN key (absent for the shared `localSecret`). A newer LAN toggle replaces it.
+- **`lanKeyRequests/{uid}`** can be written only by that user, only as `now`, and only with a grant on the device (or as an admin); the device reads and deletes them. **`lanKeys/{uid}`** is written only by the device (64 lowercase hex) and readable only by that uid (and admins). See "Per-User LAN Keys".
+
+### Per-User LAN Keys (LAN API v2, firmware 2.1.0-alpha.9+)
+
+Each user gets their own LAN key, issued by the device after it checks that user's access in
+`/accessControl` itself. A stale or missing Firebase entry can only deny access, never grant it.
+
+1. **Request.** The app writes `/devices/{deviceId}/lanKeyRequests/{uid}: <server timestamp>`. Rules allow
+   this only for the user themselves, and only with a grant on that device or as a global admin.
+2. **Check.** The device polls `lanKeyRequests` every 30 s, then reads
+   `/accessControl/users/{uid}/role` and `/accessControl/users/{uid}/devices/{deviceId}`. A device may
+   read any user's `role` and any user's grant on *itself*, nothing else (no emails, no other devices).
+   Level = `admin` if role is admin, else the grant. Legacy `true` admins have no `role`, so they get no
+   key (none exist in production).
+3. **Issue.** It stores `{uid, level, key}` in `/lan_keys.json` (up to 32 users), writes the key to
+   `/devices/{deviceId}/lanKeys/{uid}` (readable only by that uid, and by admins through their read of
+   `/devices`), and deletes the request.
+4. **Re-check.** Every stored key is re-checked at boot, every 5 minutes, and immediately on a
+   `lan_recheck` command. No access any more: the key is deleted on the device and in RTDB. Lower or
+   higher level: the stored level changes, the key stays. A read that fails keeps the current key.
+5. **Revocation trigger.** Both apps send `lan_recheck` (admins and `manage_users` on that device) to
+   every device where a change lowered someone's level or removed it, including admin demotion
+   (`devicesNeedingLanRecheck` in `web/src/users.ts` and `SecretRotation.kt`). The device acks
+   `lan_rechecked`.
+
+A factory reset (either hold) deletes every stored key.
 
 ### LAN Secret Rotation (`rotate_secret`)
 - Admins and `manage_users` (on that device) can send `action: "rotate_secret"`. The device generates a new random 64-hex `localSecret`, saves it to flash, switches to it immediately (no grace period), acks `status: "secret_rotated"` (or `"error"` if the save failed), and uploads it to `/devices/{deviceId}/localSecret`, retrying every 30 s until the write succeeds.
@@ -135,6 +168,21 @@ All responses use `Content-Type: application/json`.
    - `X-Nonce: <nonce>`
    - `X-Signature: <hex-hmac>`
 5. Nonces expire after 15 seconds and are consumed immediately upon verification.
+
+**Per-user keys (API v2).** Add `X-User: <uid>` and sign with that user's key over
+`<METHOD>\n<PATH>\n<NONCE>\n<UID>\n<BODY>`, so a signature can't be replayed under another uid. An
+unknown uid gets the same `401` as a bad signature (the nonce is consumed either way). Without
+`X-User`, the request is checked against `localSecret` in the v1 format.
+
+**Access levels.** A call below the endpoint's level returns `403 insufficient_level`.
+
+| Credential | Level |
+| :--- | :--- |
+| Per-user key | The user's level when the key was last checked: `toggle`, `ota_reboot`, `manage_users` or `admin` |
+| `localSecret`, device not enrolled (setup) | full access |
+| `localSecret`, device enrolled | `ota_reboot` (so WiFi and device settings need a `manage_users` or admin user key) |
+
+The device's own web page only knows `localSecret`, so once enrolled it can show status, toggle and start an OTA, but not change WiFi or settings.
 6. Each nonce is bound to the IPv4 address that requested it; presenting it from another address fails without consuming it. The device holds 8 nonces, at most 2 per address. A host asking for more recycles its own oldest, so one host flooding `/api/v1/challenge` cannot evict other clients' nonces.
 
 ### Endpoints
@@ -144,14 +192,14 @@ All responses use `Content-Type: application/json`.
 | `GET` | `/api/v1/info` | No | `{ deviceId, name, firmwareVersion, apiVersion, mode, enrolled }` (`enrolled`: has a Firebase login; 2.1.0-alpha.3+) |
 | `GET` | `/api/v1/setup/secret` | No | `{ deviceId, localSecret }`, only to a client connected through the setup network (`GarageDoor-<id>`, the request arrives on `192.168.4.1`) of a device that is not enrolled. Otherwise `403 not_in_setup`. Trust on first use: joining the setup network needs its WPA2 password. |
 | `GET` | `/api/v1/challenge` | No | `{ nonce, expiresInSec }` |
-| `GET` | `/api/v1/status` | HMAC | `{ doorState, uptimeSec, freeHeap, rssi, ssid, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
-| `POST` | `/api/v1/toggle` | HMAC | Triggers 300 ms relay pulse. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |
-| `GET` | `/api/v1/wifi/networks` | HMAC | `{ networks: [{ ssid, enabled }] }` (passwords omitted). |
-| `GET` | `/api/v1/wifi/scan` | HMAC | `{ networks: [{ ssid, rssi, channel, encryption }] }` |
-| `POST` | `/api/v1/wifi/networks` | HMAC | Body `{ ssid, password?, enabled? }`. Adds or updates saved WiFi network (empty password preserves existing password on update). |
-| `DELETE` | `/api/v1/wifi/networks` | HMAC | Body `{ ssid }`. Deletes saved WiFi network. |
-| `POST` | `/api/v1/device` | HMAC | Body `{ name?, sensorInverted?, firebaseEmail?, firebasePassword?, firebaseDbUrl?, firebaseApiKey? }`. All fields are validated (types, lengths, `https://` URL) before anything changes. If saving fails, nothing changes and it returns `500 save_failed`. |
-| `POST` | `/api/v1/ota/update` | HMAC | Schedules verified OTA update from hardcoded manifest URL. |
+| `GET` | `/api/v1/status` | HMAC `toggle` | `{ doorState, uptimeSec, freeHeap, rssi, ssid, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
+| `POST` | `/api/v1/toggle` | HMAC `toggle` | Triggers 300 ms relay pulse. The caller's uid (user key) goes into `localToggle.uid`. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |
+| `GET` | `/api/v1/wifi/networks` | HMAC `manage_users` | `{ networks: [{ ssid, enabled }] }` (passwords omitted). |
+| `GET` | `/api/v1/wifi/scan` | HMAC `manage_users` | `{ networks: [{ ssid, rssi, channel, encryption }] }` |
+| `POST` | `/api/v1/wifi/networks` | HMAC `manage_users` | Body `{ ssid, password?, enabled? }`. Adds or updates saved WiFi network (empty password preserves existing password on update). |
+| `DELETE` | `/api/v1/wifi/networks` | HMAC `manage_users` | Body `{ ssid }`. Deletes saved WiFi network. |
+| `POST` | `/api/v1/device` | HMAC `manage_users` | Body `{ name?, sensorInverted?, firebaseEmail?, firebasePassword?, firebaseDbUrl?, firebaseApiKey? }`. All fields are validated (types, lengths, `https://` URL) before anything changes. If saving fails, nothing changes and it returns `500 save_failed`. |
+| `POST` | `/api/v1/ota/update` | HMAC `ota_reboot` | Schedules verified OTA update from hardcoded manifest URL. |
 
 ### Setup Network
 
@@ -177,7 +225,7 @@ account stays mapped until the board is enrolled again (which replaces it) or an
 
 - **Service Type:** `_garagedoor._tcp` (port `80`)
 - **Hostname:** `garage-<deviceId>.local`
-- **TXT Records:** `id=<deviceId>`, `ver=<firmwareVersion>`, `api=1`
+- **TXT Records:** `id=<deviceId>`, `ver=<firmwareVersion>`, `api=<LOCAL_API_VERSION>` (2 from 2.1.0-alpha.9: per-user keys)
 
 ---
 
