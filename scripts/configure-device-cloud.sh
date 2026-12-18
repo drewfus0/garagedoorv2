@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Provisions Firebase device account credentials onto an ESP8266 over its
+# Provisions Firebase device account credentials onto the controller over its
 # HMAC-authenticated Local API (/api/v1/device).
 #
 # Usage:

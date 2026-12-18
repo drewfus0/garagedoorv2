@@ -1,23 +1,28 @@
 #include "local_api.h"
 
 #include <ArduinoJson.h>
-#include <ESP8266WiFi.h>
+#include <WiFi.h>
 
 #include "version.h"
 
 namespace {
-const char *encryptionToStr(uint8_t enc) {
+const char *encryptionToStr(wifi_auth_mode_t enc) {
     switch (enc) {
-        case ENC_TYPE_NONE: return "open";
-        case ENC_TYPE_WEP:  return "wep";
-        case ENC_TYPE_TKIP: return "wpa";
-        case ENC_TYPE_CCMP: return "wpa2";
-        case ENC_TYPE_AUTO: return "wpa_wpa2";
-        default:            return "unknown";
+        case WIFI_AUTH_OPEN:            return "open";
+        case WIFI_AUTH_WEP:             return "wep";
+        case WIFI_AUTH_WPA_PSK:         return "wpa";
+        case WIFI_AUTH_WPA2_PSK:        return "wpa2";
+        case WIFI_AUTH_WPA_WPA2_PSK:    return "wpa_wpa2";
+        case WIFI_AUTH_WPA2_ENTERPRISE: return "wpa2_enterprise";
+        case WIFI_AUTH_WPA3_PSK:        return "wpa3";
+        case WIFI_AUTH_WPA2_WPA3_PSK:   return "wpa2_wpa3";
+        default:                        return "unknown";
     }
 }
 
-// Minimal local setup/control UI served from flash (PROGMEM).
+const char *COLLECTED_HEADERS[] = {"X-Nonce", "X-Signature"};
+
+// Minimal local setup/control UI served from flash (const data stays in flash on the ESP32).
 // Uses sessionStorage for localSecret, textContent-only DOM updates, and
 // HMAC-SHA256 challenge-response (Web Crypto with pure-JS fallback over HTTP LAN/AP).
 const char LOCAL_UI_HTML[] PROGMEM = R"rawliteral(<!doctype html>
@@ -162,7 +167,7 @@ void LocalApi::begin(
     sensor_ = sensor;
     hmac_auth_init(&hmac_, HMAC_DEFAULT_TTL_MS);
 
-    server_.collectHeaders("X-Nonce", "X-Signature");
+    server_.collectHeaders(COLLECTED_HEADERS, sizeof(COLLECTED_HEADERS) / sizeof(COLLECTED_HEADERS[0]));
 
     server_.on("/", HTTP_GET, [this]() { handleRoot(); });
     server_.on("/api/v1/info", HTTP_GET, [this]() { handleInfo(); });
@@ -226,7 +231,7 @@ void LocalApi::sendError(int statusCode, const char *code, const char *message) 
 
 uint32_t LocalApi::clientId() {
     // Nonces are bound to the requester's IPv4 address (see hmac_auth_issue_nonce).
-    return server_.client().remoteIP().v4();
+    return static_cast<uint32_t>(server_.client().remoteIP());
 }
 
 bool LocalApi::verifyHmac(const char *method, const char *path, const String &body) {

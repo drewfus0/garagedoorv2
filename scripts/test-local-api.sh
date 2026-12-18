@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bench-test helper for the ESP8266 Local JSON REST API (/api/v1/*) with HMAC-SHA256.
+# Bench-test helper for the controller Local JSON REST API (/api/v1/*) with HMAC-SHA256.
 # Usage:
 #   ./scripts/test-local-api.sh <host_or_ip> <local_secret> [method] [path] [json_body]
 # Examples:

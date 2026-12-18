@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds ESP8266 firmware.bin, signs it with the OTA release key, computes SHA-256 + exact byte
-# size, generates version.json, rebuilds the Web PWA, stages everything into firebase/public/,
+# Builds the ESP32 (LOLIN D32 PRO) firmware.bin, signs it with the OTA release key, computes SHA-256
+# + exact byte size, generates <board>/version.json, rebuilds the Web PWA, stages everything into firebase/public/,
 # and optionally deploys Firebase Hosting.
 #
 # Usage:
 #   ./scripts/release-firmware.sh [--no-deploy] [--project <project-id>]
 #
 # Signing key: $OTA_SIGNING_KEY, or ~/.garagedoor/ota_signing_private.pem by default.
-# Devices on 2.0.0-alpha.9+ refuse images that are not signed by the key whose public half is
-# in firmware/include/ota_signing_key.h.
+# Devices refuse images that are not signed by the key whose public half is in
+# firmware/include/ota_signing_key.h.
+#
+# OTA files are published per board under ota/<OTA_BOARD>/ (OTA_BOARD from version.h); devices
+# fetch only their own board's channel and check the manifest's "board" field.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIRMWARE_DIR="${ROOT_DIR}/firmware"
 FIREBASE_DIR="${ROOT_DIR}/firebase"
-BIN_SRC="${FIRMWARE_DIR}/.pio/build/d1_mini_pro/firmware.bin"
+PIO_ENV="lolin_d32_pro"
+BIN_SRC="${FIRMWARE_DIR}/.pio/build/${PIO_ENV}/firmware.bin"
 VERSION_H="${FIRMWARE_DIR}/include/version.h"
 PUBKEY_H="${FIRMWARE_DIR}/include/ota_signing_key.h"
 FIREBASE_TOOLS="firebase-tools@16.0.0"
@@ -48,6 +52,8 @@ write_u32_le() {
 
 VERSION="$(grep -E '^#define[[:space:]]+FIRMWARE_VERSION' "$VERSION_H" | sed -E 's/.*"([^"]+)".*/\1/')"
 [[ -n "$VERSION" ]] || fail "Failed to extract FIRMWARE_VERSION from $VERSION_H"
+BOARD="$(grep -E '^#define[[:space:]]+OTA_BOARD' "$VERSION_H" | sed -E 's/.*"([^"]+)".*/\1/')"
+[[ "$BOARD" =~ ^[a-z0-9_]+$ ]] || fail "Failed to extract a valid OTA_BOARD from $VERSION_H"
 
 # --- Signing key preflight -------------------------------------------------------------------
 [[ -f "$SIGNING_KEY" ]] || fail "OTA signing key not found at $SIGNING_KEY (set OTA_SIGNING_KEY). Without it devices reject the update."
@@ -62,8 +68,8 @@ if ! diff -q <(tr -d '\r\n ' < "${WORK_DIR}/derived_pub.pem") <(tr -d '\r\n ' < 
 fi
 
 # --- Build + sign firmware -------------------------------------------------------------------
-echo "==> Building firmware v${VERSION} (d1_mini_pro)..."
-(cd "$FIRMWARE_DIR" && pio run -e d1_mini_pro)
+echo "==> Building firmware v${VERSION} (${PIO_ENV}, board ${BOARD})..."
+(cd "$FIRMWARE_DIR" && pio run -e "$PIO_ENV")
 [[ -f "$BIN_SRC" ]] || fail "Expected binary not found at $BIN_SRC"
 
 echo "==> Signing firmware with ${SIGNING_KEY}..."
@@ -73,7 +79,7 @@ openssl dgst -sha256 -verify "${WORK_DIR}/embedded_pub.pem" -signature "${WORK_D
   || fail "Signature self-check failed."
 SIG_LEN="$(file_size "${WORK_DIR}/sig.bin")"
 [[ "$SIG_LEN" == "256" ]] || fail "Unexpected RSA signature length ${SIG_LEN} (expected 256 for RSA-2048)."
-# ESP8266 Updater format: image || signature || uint32_le(signature length)
+# Signed format checked by firmware/src/ota_updater.cpp: image || signature || uint32_le(signature length)
 { cat "$BIN_SRC" "${WORK_DIR}/sig.bin"; write_u32_le "$SIG_LEN"; } > "$SIGNED_BIN"
 
 SHA256="$(sha256_hex "$SIGNED_BIN")"
@@ -90,14 +96,17 @@ mkdir -p "$HOSTING_PUBLIC"
 cp -a "${ROOT_DIR}/web/dist/." "$HOSTING_PUBLIC/"
 
 BIN_NAME="firmware-${VERSION}.bin"
-for OUT_DIR in "${ROOT_DIR}/web/public/ota" "${ROOT_DIR}/web/dist/ota" "${HOSTING_PUBLIC}/ota"; do
+for OTA_ROOT in "${ROOT_DIR}/web/public/ota" "${ROOT_DIR}/web/dist/ota" "${HOSTING_PUBLIC}/ota"; do
   # Keep only the current release binary + version.json (prevents stale firmware-*.bin accumulation).
-  rm -rf "$OUT_DIR"
+  # Wiping the whole ota/ tree also retires the old top-level ota/version.json of the ESP8266 build.
+  rm -rf "$OTA_ROOT"
+  OUT_DIR="${OTA_ROOT}/${BOARD}"
   mkdir -p "$OUT_DIR"
   cp "$SIGNED_BIN" "${OUT_DIR}/${BIN_NAME}"
   cat > "${OUT_DIR}/version.json" <<EOF
 {
   "version": "${VERSION}",
+  "board": "${BOARD}",
   "size": ${SIZE},
   "sha256": "${SHA256}",
   "path": "${BIN_NAME}",
@@ -108,7 +117,7 @@ EOF
 done
 
 echo "==> Staged signed OTA artifact:"
-cat "${ROOT_DIR}/web/dist/ota/version.json"
+cat "${ROOT_DIR}/web/dist/ota/${BOARD}/version.json"
 
 if [[ "$DEPLOY" == "true" ]]; then
   echo "==> Deploying Firebase Hosting to project '${PROJECT_ID}'..."

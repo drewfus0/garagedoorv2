@@ -20,7 +20,6 @@ CloudClient gCloud;
 OtaUpdater gOta;
 RelayController gRelay;
 DoorSensor gDoorSensor;
-BearSSL::X509List *gTrustAnchors = nullptr;
 bool gLastRelayState = false;
 
 void syncRelayOutput(uint32_t nowMs) {
@@ -28,7 +27,10 @@ void syncRelayOutput(uint32_t nowMs) {
     digitalWrite(PIN_GARAGE_RELAY, energize ? RELAY_ACTIVE_LEVEL : RELAY_INACTIVE_LEVEL);
     if (energize != gLastRelayState) {
         gLastRelayState = energize;
-        Serial.printf("[relay] GPIO5 -> %s (t=%u ms)\n", energize ? "HIGH" : "LOW", nowMs);
+        Serial.printf("[relay] GPIO%d -> %s (t=%lu ms)\n",
+                      PIN_GARAGE_RELAY,
+                      energize ? "HIGH" : "LOW",
+                      static_cast<unsigned long>(nowMs));
     }
 }
 
@@ -63,7 +65,7 @@ void runVerifiedOta() {
     // Ensure relay is idle and de-energized before starting OTA.
     digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
 
-    // Pause Firebase TLS sessions so BearSSL OTA has maximum free heap.
+    // Close the Firebase TLS sessions so the OTA download is the only network work in flight.
     gCloud.stop();
     delay(50);
 
@@ -97,9 +99,6 @@ void setup() {
 
     door_sensor_init(&gDoorSensor, DOOR_SENSOR_DEFAULT_DEBOUNCE_MS, cfg.sensorInverted);
 
-    // Parse pinned Root CAs once from PROGMEM for shared use by CloudClient and OtaUpdater.
-    gTrustAnchors = new BearSSL::X509List(ROOT_CA_BUNDLE_PEM);
-
     Serial.printf("[boot] deviceId=%s name='%s' sensorInverted=%s\n",
                   cfg.deviceId.c_str(),
                   cfg.name.c_str(),
@@ -113,12 +112,16 @@ void setup() {
     Serial.printf("[boot] AP SSID=GarageDoor-%s (secrets redacted; build with -DBENCH_PRINT_SECRETS to print)\n",
                   cfg.deviceId.c_str());
 #endif
-    Serial.printf("[boot] freeHeap=%u\n", ESP.getFreeHeap());
+    Serial.printf("[boot] freeHeap=%lu maxAlloc=%lu psram=%lu\n",
+                  static_cast<unsigned long>(ESP.getFreeHeap()),
+                  static_cast<unsigned long>(ESP.getMaxAllocHeap()),
+                  static_cast<unsigned long>(ESP.getPsramSize()));
 
     gWifi.begin(&gConfigStore);
     gLocalApi.begin(&gConfigStore, &gWifi, &gRelay, &gDoorSensor);
-    gCloud.begin(&gConfigStore, &gWifi, &gRelay, &gDoorSensor, gTrustAnchors);
-    gOta.begin(gTrustAnchors);
+    // Pinned Root CAs (root_certs.h) shared by CloudClient and OtaUpdater; never setInsecure().
+    gCloud.begin(&gConfigStore, &gWifi, &gRelay, &gDoorSensor, ROOT_CA_BUNDLE_PEM);
+    gOta.begin(ROOT_CA_BUNDLE_PEM);
 }
 
 void loop() {

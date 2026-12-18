@@ -1,10 +1,12 @@
 #include "ota_updater.h"
 
 #include <ArduinoJson.h>
-#include <ESP8266HTTPClient.h>
-#include <ESP8266WiFi.h>
-#include <Updater.h>
-#include <bearssl/bearssl_hash.h>
+#include <HTTPClient.h>
+#include <Update.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/sha256.h>
 #include <memory>
 #include <time.h>
 
@@ -23,16 +25,74 @@
 namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L;
 constexpr uint32_t OTA_STREAM_TIMEOUT_MS = 15000U;
-// 2048-byte HTTP Range slices keep every TLS record + HTTP header comfortably
-// inside BearSSL's 4096-byte RX buffer and align evenly with 4 KB flash sectors.
-constexpr uint32_t OTA_RANGE_SLICE_BYTES = 2048U;
-constexpr size_t OTA_READ_BUF_BYTES = 512U;
+constexpr int OTA_TLS_HANDSHAKE_TIMEOUT_SEC = 15;
+// Each slice is one HTTP Range request over the kept-alive TLS session. The CDN serves exact
+// 206 Partial Content lengths for ranged requests, and a slice is buffered whole before it touches
+// flash or the hashes, so a retried slice can never corrupt either.
+constexpr uint32_t OTA_RANGE_SLICE_BYTES = 16384U;
+constexpr size_t OTA_READ_BUF_BYTES = 4096U;
 constexpr uint8_t OTA_CHUNK_MAX_RETRIES = 3U;
 
-// Clears Update's signature hooks on every exit path so it never keeps pointers to the
-// stack-allocated hash/verifier after checkAndUpdate() returns.
-struct UpdateSignatureGuard {
-    ~UpdateSignatureGuard() { Update.installSignature(nullptr, nullptr); }
+// Signed release layout (scripts/release-firmware.sh):
+//   app image || RSA-2048 PKCS#1 v1.5 signature over SHA-256(app image) || uint32_le(256)
+constexpr size_t OTA_SIGNATURE_BYTES = 256U;
+constexpr size_t OTA_TRAILER_BYTES = OTA_SIGNATURE_BYTES + 4U;
+constexpr size_t OTA_MIN_IMAGE_BYTES = 64U * 1024U;
+
+// mbedTLS 2.x (Arduino-ESP32 2.x) names the SHA-256 calls *_ret; 3.x dropped the suffix.
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+#define OTA_SHA256_STARTS(ctx) mbedtls_sha256_starts((ctx), 0)
+#define OTA_SHA256_UPDATE(ctx, d, n) mbedtls_sha256_update((ctx), (d), (n))
+#define OTA_SHA256_FINISH(ctx, out) mbedtls_sha256_finish((ctx), (out))
+#else
+#define OTA_SHA256_STARTS(ctx) mbedtls_sha256_starts_ret((ctx), 0)
+#define OTA_SHA256_UPDATE(ctx, d, n) mbedtls_sha256_update_ret((ctx), (d), (n))
+#define OTA_SHA256_FINISH(ctx, out) mbedtls_sha256_finish_ret((ctx), (out))
+#endif
+
+class Sha256 {
+public:
+    Sha256() {
+        mbedtls_sha256_init(&ctx_);
+        OTA_SHA256_STARTS(&ctx_);
+    }
+    ~Sha256() { mbedtls_sha256_free(&ctx_); }
+    Sha256(const Sha256 &) = delete;
+    Sha256 &operator=(const Sha256 &) = delete;
+
+    void update(const uint8_t *data, size_t len) {
+        if (len > 0U) {
+            OTA_SHA256_UPDATE(&ctx_, data, len);
+        }
+    }
+    void finish(uint8_t out[32]) { OTA_SHA256_FINISH(&ctx_, out); }
+
+private:
+    mbedtls_sha256_context ctx_;
+};
+
+class PublicKey {
+public:
+    PublicKey() { mbedtls_pk_init(&pk_); }
+    ~PublicKey() { mbedtls_pk_free(&pk_); }
+    PublicKey(const PublicKey &) = delete;
+    PublicKey &operator=(const PublicKey &) = delete;
+
+    // Accepts only an RSA-2048 key, matching the 256-byte signatures the release script makes.
+    bool parsePem(const char *pem) {
+        int rc = mbedtls_pk_parse_public_key(
+            &pk_, reinterpret_cast<const unsigned char *>(pem), strlen(pem) + 1U);
+        return rc == 0 &&
+               mbedtls_pk_can_do(&pk_, MBEDTLS_PK_RSA) &&
+               mbedtls_pk_get_bitlen(&pk_) == OTA_SIGNATURE_BYTES * 8U;
+    }
+
+    bool verifySha256(const uint8_t digest[32], const uint8_t *sig, size_t sigLen) {
+        return mbedtls_pk_verify(&pk_, MBEDTLS_MD_SHA256, digest, 32U, sig, sigLen) == 0;
+    }
+
+private:
+    mbedtls_pk_context pk_;
 };
 
 String normalizeBaseUrl(const char *raw) {
@@ -43,10 +103,18 @@ String normalizeBaseUrl(const char *raw) {
     }
     return url;
 }
+
+String lastTlsError(WiFiClientSecure &client) {
+    char buf[96] = {0};
+    int code = client.lastError(buf, sizeof(buf));
+    return String(code) + ": " + buf;
+}
+
+unsigned long ul(uint32_t v) { return static_cast<unsigned long>(v); }
 } // namespace
 
-void OtaUpdater::begin(BearSSL::X509List *trustAnchors) {
-    trustAnchors_ = trustAnchors;
+void OtaUpdater::begin(const char *caBundlePem) {
+    caBundlePem_ = caBundlePem;
 }
 
 const char *OtaUpdater::resultStr(OtaResult res) {
@@ -69,10 +137,12 @@ OtaResult OtaUpdater::checkAndUpdate() {
     digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
 
     String baseUrl = normalizeBaseUrl(OTA_BASE_URL);
-    if (!baseUrl.startsWith(F("https://")) || trustAnchors_ == nullptr) {
+    if (!baseUrl.startsWith("https://") || caBundlePem_ == nullptr) {
         Serial.println(F("[ota] Aborted: OTA_BASE_URL is not configured with https://"));
         return OtaResult::NOT_CONFIGURED;
     }
+    // Each board has its own channel, so an image built for other hardware is never offered here.
+    String channelUrl = baseUrl + "/" + OTA_BOARD;
 
     time_t now = time(nullptr);
     if (now < MIN_VALID_EPOCH_SEC) {
@@ -80,44 +150,35 @@ OtaResult OtaUpdater::checkAndUpdate() {
         return OtaResult::NO_TIME_SYNC;
     }
 
-    Serial.printf("[ota] Checking manifest at %s/version.json (freeHeap=%u maxBlock=%u)\n",
-                  baseUrl.c_str(),
-                  ESP.getFreeHeap(),
-                  ESP.getMaxFreeBlockSize());
+    Serial.printf("[ota] Checking manifest at %s/version.json (freeHeap=%lu maxAlloc=%lu)\n",
+                  channelUrl.c_str(),
+                  ul(ESP.getFreeHeap()),
+                  ul(ESP.getMaxAllocHeap()));
 
-    // Allocate slice buffer BEFORE BearSSL + Update.begin() to avoid heap fragmentation.
     std::unique_ptr<uint8_t[]> sliceBuf(new (std::nothrow) uint8_t[OTA_RANGE_SLICE_BYTES]);
     if (!sliceBuf) {
-        Serial.println(F("[ota] Failed to allocate 2 KB slice buffer"));
+        Serial.println(F("[ota] Failed to allocate slice buffer"));
         return OtaResult::FLASH_ERROR;
     }
 
-    // Parse the pinned RSA public key (PEM kept in flash, copied to heap only for this attempt).
-    // Every image must carry a valid signature from the release key; Update.end() verifies it
-    // over the whole image before marking it bootable.
-    std::unique_ptr<BearSSL::PublicKey> signingKey;
-    {
-        String pem(FPSTR(OTA_SIGNING_PUBLIC_KEY_PEM));
-        signingKey.reset(new (std::nothrow) BearSSL::PublicKey(pem.c_str()));
-    }
-    if (!signingKey || !signingKey->isRSA()) {
+    // Every image must carry a valid signature from the release key (ota_signing_key.h). The
+    // signature is checked after the download and before the new slot is marked bootable.
+    PublicKey signingKey;
+    if (!signingKey.parsePem(OTA_SIGNING_PUBLIC_KEY_PEM)) {
         Serial.println(F("[ota] Aborted: OTA signing public key failed to parse"));
         return OtaResult::NOT_CONFIGURED;
     }
-    BearSSL::HashSHA256 signingHash;
-    BearSSL::SigningVerifier signingVerifier(signingKey.get());
 
-    BearSSL::WiFiClientSecure client;
-    client.setTrustAnchors(trustAnchors_);
-    client.setX509Time(now);
-    client.setBufferSizes(4096, 1024);
+    WiFiClientSecure client;
+    client.setCACert(caBundlePem_);
+    client.setHandshakeTimeout(OTA_TLS_HANDSHAKE_TIMEOUT_SEC);
 
     HTTPClient http;
     http.setReuse(true);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http.setTimeout(15000);
 
-    String manifestUrl = baseUrl + F("/version.json");
+    String manifestUrl = channelUrl + "/version.json";
     if (!http.begin(client, manifestUrl)) {
         Serial.println(F("[ota] Failed to begin manifest HTTPS request"));
         return OtaResult::MANIFEST_ERROR;
@@ -125,9 +186,7 @@ OtaResult OtaUpdater::checkAndUpdate() {
 
     int code = http.GET();
     if (code != HTTP_CODE_OK) {
-        char sslErr[96];
-        int errCode = client.getLastSSLError(sslErr, sizeof(sslErr));
-        Serial.printf("[ota] Manifest HTTP error: %d (sslErr=%d: %s)\n", code, errCode, sslErr);
+        Serial.printf("[ota] Manifest HTTP error: %d (tls %s)\n", code, lastTlsError(client).c_str());
         http.end();
         return OtaResult::MANIFEST_ERROR;
     }
@@ -143,16 +202,20 @@ OtaResult OtaUpdater::checkAndUpdate() {
     }
 
     String remoteVersion = doc["version"] | "";
+    String remoteBoard = doc["board"] | "";
     uint32_t expectedSize = doc["size"] | 0U;
     String expectedSha256 = doc["sha256"] | "";
     String artifactPath = doc["path"] | "firmware.bin";
     expectedSha256.toLowerCase();
 
     if (remoteVersion.isEmpty() ||
+        remoteBoard != OTA_BOARD ||
         !ota_is_safe_filename(artifactPath.c_str()) ||
         !ota_is_valid_sha256_hex(expectedSha256.c_str()) ||
-        expectedSize == 0U) {
-        Serial.println(F("[ota] Manifest failed validation checks"));
+        expectedSize < OTA_MIN_IMAGE_BYTES + OTA_TRAILER_BYTES) {
+        Serial.printf("[ota] Manifest failed validation checks (board='%s', expected '%s')\n",
+                      remoteBoard.c_str(),
+                      OTA_BOARD);
         return OtaResult::MANIFEST_ERROR;
     }
 
@@ -163,27 +226,28 @@ OtaResult OtaUpdater::checkAndUpdate() {
         return OtaResult::UP_TO_DATE;
     }
 
+    const uint32_t imageSize = expectedSize - OTA_TRAILER_BYTES;
     uint32_t freeSketch = ESP.getFreeSketchSpace();
-    if (expectedSize > freeSketch) {
-        Serial.printf("[ota] Image too large: %u > freeSketchSpace %u\n", expectedSize, freeSketch);
+    if (imageSize > freeSketch) {
+        Serial.printf("[ota] Image too large: %lu > OTA slot %lu\n", ul(imageSize), ul(freeSketch));
         return OtaResult::MANIFEST_ERROR;
     }
 
-    String binUrl = baseUrl + "/" + artifactPath;
-    Serial.printf("[ota] Downloading v%s (%u bytes) from %s\n",
+    String binUrl = channelUrl + "/" + artifactPath;
+    Serial.printf("[ota] Downloading v%s (%lu bytes) from %s\n",
                   remoteVersion.c_str(),
-                  expectedSize,
+                  ul(expectedSize),
                   binUrl.c_str());
 
-    UpdateSignatureGuard signatureGuard;
-    Update.installSignature(&signingHash, &signingVerifier);
-    if (!Update.begin(expectedSize, U_FLASH)) {
-        Serial.printf("[ota] Update.begin failed: error=%u\n", Update.getError());
+    // Update writes into the inactive OTA slot; the running slot stays bootable until end(true).
+    if (!Update.begin(imageSize, U_FLASH)) {
+        Serial.printf("[ota] Update.begin failed: error=%u (%s)\n", Update.getError(), Update.errorString());
         return OtaResult::FLASH_ERROR;
     }
 
-    br_sha256_context shaCtx;
-    br_sha256_init(&shaCtx);
+    Sha256 fileSha;   // whole signed file, compared with the manifest
+    Sha256 imageSha;  // app image only, the message the release key signed
+    uint8_t trailer[OTA_TRAILER_BYTES];
 
     uint32_t offset = 0;
     uint32_t lastPctLogged = 0;
@@ -208,24 +272,21 @@ OtaResult OtaUpdater::checkAndUpdate() {
             }
 
             char rangeHdr[48];
-            snprintf(rangeHdr, sizeof(rangeHdr), "bytes=%u-%u", offset, rangeEnd);
-            http.addHeader(F("Range"), rangeHdr);
-            http.addHeader(F("Accept-Encoding"), F("identity"));
+            snprintf(rangeHdr, sizeof(rangeHdr), "bytes=%lu-%lu", ul(offset), ul(rangeEnd));
+            http.addHeader("Range", rangeHdr);
+            http.addHeader("Accept-Encoding", "identity");
 
             int binCode = http.GET();
             int contentLength = http.getSize();
             if (binCode != HTTP_CODE_PARTIAL_CONTENT ||
                 contentLength != static_cast<int>(sliceLen)) {
-                char sslErr[96];
-                int errCode = client.getLastSSLError(sslErr, sizeof(sslErr));
-                Serial.printf("[ota] Slice %u-%u failed (http=%d len=%d expected=%u ssl=%d: %s) attempt %u/%u\n",
-                              offset,
-                              rangeEnd,
+                Serial.printf("[ota] Slice %lu-%lu failed (http=%d len=%d expected=%lu tls %s) attempt %u/%u\n",
+                              ul(offset),
+                              ul(rangeEnd),
                               binCode,
                               contentLength,
-                              sliceLen,
-                              errCode,
-                              sslErr,
+                              ul(sliceLen),
+                              lastTlsError(client).c_str(),
                               attempt + 1U,
                               OTA_CHUNK_MAX_RETRIES);
                 http.end();
@@ -237,8 +298,8 @@ OtaResult OtaUpdater::checkAndUpdate() {
             uint32_t lastDataMs = millis();
             bool streamFailed = false;
 
-            // Buffer the 2 KB slice before committing to flash/SHA-256 so a partial
-            // network retry never corrupts flash or SHA-256 state.
+            // Buffer the whole slice before committing to flash/hashes so a partial
+            // network retry never corrupts flash or hash state.
             while (sliceRead < sliceLen) {
                 size_t avail = stream->available();
                 if (avail > 0) {
@@ -261,29 +322,46 @@ OtaResult OtaUpdater::checkAndUpdate() {
                     }
                     delay(1);
                 }
-                yield();
             }
 
             http.end();
 
             if (streamFailed || sliceRead != sliceLen) {
-                Serial.printf("[ota] Slice %u-%u truncated (%u/%u), retrying...\n",
-                              offset,
-                              rangeEnd,
-                              sliceRead,
-                              sliceLen);
+                Serial.printf("[ota] Slice %lu-%lu truncated (%lu/%lu), retrying...\n",
+                              ul(offset),
+                              ul(rangeEnd),
+                              ul(sliceRead),
+                              ul(sliceLen));
                 continue;
             }
 
-            br_sha256_update(&shaCtx, sliceBuf.get(), sliceLen);
-            size_t written = Update.write(sliceBuf.get(), sliceLen);
-            if (written != sliceLen) {
-                Serial.printf("[ota] Flash write error at %u/%u (err=%u)\n",
-                              offset,
-                              expectedSize,
-                              Update.getError());
-                Update.end(false);
-                return OtaResult::FLASH_ERROR;
+            fileSha.update(sliceBuf.get(), sliceLen);
+
+            // Split the slice at the image/trailer boundary: image bytes go to flash and the
+            // signed-message hash, trailer bytes (signature + length) are kept aside.
+            uint32_t imagePart = 0;
+            if (offset < imageSize) {
+                imagePart = imageSize - offset;
+                if (imagePart > sliceLen) {
+                    imagePart = sliceLen;
+                }
+            }
+            if (imagePart > 0U) {
+                imageSha.update(sliceBuf.get(), imagePart);
+                size_t written = Update.write(sliceBuf.get(), imagePart);
+                if (written != imagePart) {
+                    Serial.printf("[ota] Flash write error at %lu/%lu (err=%u %s)\n",
+                                  ul(offset),
+                                  ul(imageSize),
+                                  Update.getError(),
+                                  Update.errorString());
+                    Update.abort();
+                    return OtaResult::FLASH_ERROR;
+                }
+            }
+            if (imagePart < sliceLen) {
+                uint32_t trailerOffset = offset + imagePart - imageSize;
+                memcpy(trailer + trailerOffset, sliceBuf.get() + imagePart, sliceLen - imagePart);
             }
 
             offset += sliceLen;
@@ -292,47 +370,63 @@ OtaResult OtaUpdater::checkAndUpdate() {
             ledToggle = !ledToggle;
             digitalWrite(PIN_STATUS_LED, ledToggle ? STATUS_LED_ON : STATUS_LED_OFF);
 
-            uint32_t pct = (offset * 100U) / expectedSize;
+            uint32_t pct = static_cast<uint32_t>((static_cast<uint64_t>(offset) * 100U) / expectedSize);
             if (pct >= lastPctLogged + 20U || offset == expectedSize) {
                 lastPctLogged = pct;
-                Serial.printf("[ota] Progress: %u%% (%u/%u bytes, freeHeap=%u)\n",
-                              pct,
-                              offset,
-                              expectedSize,
-                              ESP.getFreeHeap());
+                Serial.printf("[ota] Progress: %lu%% (%lu/%lu bytes, freeHeap=%lu)\n",
+                              ul(pct),
+                              ul(offset),
+                              ul(expectedSize),
+                              ul(ESP.getFreeHeap()));
             }
         }
 
         if (!sliceOk) {
-            Serial.printf("[ota] Aborted after retries at %u/%u bytes\n", offset, expectedSize);
-            Update.end(false);
+            Serial.printf("[ota] Aborted after retries at %lu/%lu bytes\n", ul(offset), ul(expectedSize));
+            Update.abort();
             return OtaResult::DOWNLOAD_ERROR;
         }
     }
+    digitalWrite(PIN_STATUS_LED, STATUS_LED_OFF);
 
-    uint8_t computedDigest[32];
-    br_sha256_out(&shaCtx, computedDigest);
-    char computedHex[HMAC_SHA256_HEX_LEN + 1];
-    hmac_bytes_to_hex(computedDigest, sizeof(computedDigest), computedHex);
-
-    if (!hmac_constant_time_equal(computedHex, expectedSha256.c_str(), HMAC_SHA256_HEX_LEN)) {
-        Serial.printf("[ota] SHA-256 MISMATCH! computed=%s expected=%s — ABORTING!\n",
-                      computedHex,
+    // 1. Manifest SHA-256 over the whole signed file (early integrity check).
+    uint8_t fileDigest[32];
+    fileSha.finish(fileDigest);
+    char fileHex[HMAC_SHA256_HEX_LEN + 1];
+    hmac_bytes_to_hex(fileDigest, sizeof(fileDigest), fileHex);
+    if (!hmac_constant_time_equal(fileHex, expectedSha256.c_str(), HMAC_SHA256_HEX_LEN)) {
+        Serial.printf("[ota] SHA-256 MISMATCH! computed=%s expected=%s, ABORTING!\n",
+                      fileHex,
                       expectedSha256.c_str());
-        Update.end(false);
-        digitalWrite(PIN_STATUS_LED, STATUS_LED_OFF);
+        Update.abort();
         return OtaResult::HASH_MISMATCH;
     }
 
-    Serial.printf("[ota] SHA-256 verified (%s). Verifying signature and finalizing flash...\n", computedHex);
+    // 2. Trailer must declare exactly one RSA-2048 signature.
+    const uint8_t *lenField = trailer + OTA_SIGNATURE_BYTES;
+    uint32_t sigLen = static_cast<uint32_t>(lenField[0]) |
+                      (static_cast<uint32_t>(lenField[1]) << 8) |
+                      (static_cast<uint32_t>(lenField[2]) << 16) |
+                      (static_cast<uint32_t>(lenField[3]) << 24);
+    if (sigLen != OTA_SIGNATURE_BYTES) {
+        Serial.printf("[ota] SIGNATURE INVALID: unexpected signature length %lu. ABORTING!\n", ul(sigLen));
+        Update.abort();
+        return OtaResult::SIGNATURE_INVALID;
+    }
+
+    // 3. RSA signature by the release key over the app image.
+    uint8_t imageDigest[32];
+    imageSha.finish(imageDigest);
+    if (!signingKey.verifySha256(imageDigest, trailer, OTA_SIGNATURE_BYTES)) {
+        Serial.println(F("[ota] SIGNATURE INVALID: image not signed by the release key. ABORTING!"));
+        Update.abort();
+        return OtaResult::SIGNATURE_INVALID;
+    }
+
+    // 4. Update.end() validates the ESP32 image format and only then switches the boot slot.
+    Serial.printf("[ota] SHA-256 and signature verified (%s). Finalizing flash...\n", fileHex);
     if (!Update.end(true) || !Update.isFinished()) {
-        uint8_t updErr = Update.getError();
-        if (updErr == UPDATE_ERROR_SIGN) {
-            Serial.println(F("[ota] SIGNATURE INVALID: image not signed by the release key. ABORTING!"));
-            digitalWrite(PIN_STATUS_LED, STATUS_LED_OFF);
-            return OtaResult::SIGNATURE_INVALID;
-        }
-        Serial.printf("[ota] Update.end failed: error=%u\n", updErr);
+        Serial.printf("[ota] Update.end failed: error=%u (%s)\n", Update.getError(), Update.errorString());
         return OtaResult::FLASH_ERROR;
     }
 

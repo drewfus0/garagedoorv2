@@ -19,11 +19,11 @@ public:
         WifiService *wifi,
         RelayController *relay,
         DoorSensor *sensor,
-        BearSSL::X509List *trustAnchors);
+        const char *caBundlePem);
 
     void loop();
 
-    // Closes TLS sockets cleanly (called before OTA to maximize free heap).
+    // Closes TLS sockets cleanly (called before OTA so only one TLS session runs at a time).
     void stop();
     // Resumes cloud sync after an aborted or no-op OTA check.
     void resume() { stopped_ = false; }
@@ -64,7 +64,7 @@ private:
     WifiService *wifi_ = nullptr;
     RelayController *relay_ = nullptr;
     DoorSensor *sensor_ = nullptr;
-    BearSSL::X509List *trustAnchors_ = nullptr;
+    const char *caBundlePem_ = nullptr;
 
     bool ntpStarted_ = false;
     bool started_ = false;

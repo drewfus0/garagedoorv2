@@ -1,9 +1,11 @@
 #include "config_store.h"
 
 #include <ArduinoJson.h>
-#include <ESP8266WiFi.h>
 #include <LittleFS.h>
-#include <osapi.h>
+#include <WiFi.h>
+#include <bootloader_random.h>
+#include <esp_mac.h>
+#include <esp_random.h>
 
 #include "hmac_auth.h"
 
@@ -22,13 +24,26 @@ constexpr const char *LAST_CMD_PATH = "/last_cmd.txt";
 } // namespace
 
 void ConfigStore::fillRandomBytes(uint8_t *out, size_t len) {
-    // ESP8266 SDK hardware RNG backed by RF/ADC noise.
-    os_get_random(out, len);
+    // esp_fill_random() is a true RNG only while an entropy source runs: the WiFi/BT radio, or the
+    // SAR ADC noise source that bootloader_random_enable() switches on. The first-boot localSecret
+    // is generated before WiFi starts, so enable the ADC source for that case.
+    bool radioOff = (WiFi.getMode() == WIFI_MODE_NULL);
+    if (radioOff) {
+        bootloader_random_enable();
+    }
+    esp_fill_random(out, len);
+    if (radioOff) {
+        bootloader_random_disable();
+    }
 }
 
 String ConfigStore::deriveDefaultDeviceId() {
+    // Last 3 bytes of the factory (eFuse) MAC, the same scheme the ESP8266 chip ID used, so IDs
+    // stay 6 lowercase hex chars (garage-<id>.local, GarageDoor-<id>).
+    uint8_t mac[6] = {0};
+    esp_efuse_mac_get_default(mac);
     char buf[16];
-    snprintf(buf, sizeof(buf), "%06x", ESP.getChipId() & 0xFFFFFFU);
+    snprintf(buf, sizeof(buf), "%02x%02x%02x", mac[3], mac[4], mac[5]);
     return String(buf);
 }
 
@@ -50,6 +65,7 @@ String ConfigStore::deriveApPassword(const String &deviceId) {
 }
 
 bool ConfigStore::begin() {
+    // Mounts the "spiffs" data partition from default_16MB.csv.
     if (!LittleFS.begin()) {
         Serial.println(F("[config] LittleFS mount failed; formatting..."));
         if (!LittleFS.format() || !LittleFS.begin()) {

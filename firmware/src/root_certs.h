@@ -3,7 +3,7 @@
 
 #include <pgmspace.h>
 
-// Pinned Root CA trust anchors in PROGMEM (extracted from system CA trust store):
+// Pinned Root CA trust anchors kept in flash (extracted from system CA trust store):
 // - GTS Root R1 & GTS Root R4: Google Trust Services (Firebase Auth, RTDB, Hosting)
 // - ISRG Root X1: Let's Encrypt (Firebase Hosting custom/CDN fallback)
 // Never call WiFiClientSecure::setInsecure().

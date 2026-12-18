@@ -40,7 +40,7 @@
         ]
       },
       {
-        "source": "/ota/version.json",
+        "source": "/ota/**/version.json",
         "headers": [
           {
             "key": "Cache-Control",
@@ -58,7 +58,7 @@
         ]
       },
       {
-        "source": "/ota/*.bin",
+        "source": "/ota/**/*.bin",
         "headers": [
           {
             "key": "Cache-Control",

@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Builds the Web PWA, preserves live/staged /ota/ firmware artifacts and the /apk/latest.json Android
 # update manifest so fresh-clone deploys never wipe them on Firebase Hosting, and deploys Hosting.
+# OTA artifacts live per board under ota/<OTA_BOARD>/ (OTA_BOARD from firmware/include/version.h).
 #
 # Usage:
 #   ./scripts/deploy-web.sh [--no-deploy] [--allow-missing-ota] [--project <project-id>]
@@ -11,6 +12,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEB_DIR="${ROOT_DIR}/web"
 FIREBASE_DIR="${ROOT_DIR}/firebase"
 HOSTING_PUBLIC="${FIREBASE_DIR}/public"
+BOARD="$(grep -E '^#define[[:space:]]+OTA_BOARD' "${ROOT_DIR}/firmware/include/version.h" | sed -E 's/.*"([^"]+)".*/\1/')"
+[[ "$BOARD" =~ ^[a-z0-9_]+$ ]] || { echo "ERROR: could not read OTA_BOARD from firmware/include/version.h" >&2; exit 1; }
+OTA_STAGE="${WEB_DIR}/public/ota/${BOARD}"
 
 DEPLOY=true
 ALLOW_MISSING_OTA=false
@@ -32,9 +36,9 @@ restore_ota_from_dir() {
     bin_path="$(sed -nE 's/.*"path"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "${src_dir}/version.json" | head -n 1)"
     if [[ -n "$bin_path" && -f "${src_dir}/${bin_path}" ]]; then
       rm -rf "${WEB_DIR}/public/ota"
-      mkdir -p "${WEB_DIR}/public/ota"
-      cp "${src_dir}/version.json" "${WEB_DIR}/public/ota/version.json"
-      cp "${src_dir}/${bin_path}" "${WEB_DIR}/public/ota/${bin_path}"
+      mkdir -p "$OTA_STAGE"
+      cp "${src_dir}/version.json" "${OTA_STAGE}/version.json"
+      cp "${src_dir}/${bin_path}" "${OTA_STAGE}/${bin_path}"
       echo "==> Preserved local OTA artifact (${bin_path}) from ${src_dir}"
       return 0
     fi
@@ -43,12 +47,12 @@ restore_ota_from_dir() {
 }
 
 fetch_live_ota() {
-  local base_url="https://${PROJECT_ID}.web.app/ota"
+  local base_url="https://${PROJECT_ID}.web.app/ota/${BOARD}"
   local tmp_dir
   tmp_dir="$(mktemp -d)"
   trap 'rm -rf "$tmp_dir"' RETURN
 
-  echo "==> Local web/public/ota/ missing; attempting to fetch live OTA manifest from ${base_url}/version.json..."
+  echo "==> Local web/public/ota/${BOARD}/ missing; attempting to fetch live OTA manifest from ${base_url}/version.json..."
   if ! curl -fsSL "${base_url}/version.json" -o "${tmp_dir}/version.json"; then
     return 1
   fi
@@ -73,20 +77,20 @@ fetch_live_ota() {
   fi
 
   rm -rf "${WEB_DIR}/public/ota"
-  mkdir -p "${WEB_DIR}/public/ota"
-  cp "${tmp_dir}/version.json" "${WEB_DIR}/public/ota/version.json"
-  cp "${tmp_dir}/${bin_path}" "${WEB_DIR}/public/ota/${bin_path}"
-  echo "==> Restored verified live OTA artifact (${bin_path}) into web/public/ota/"
+  mkdir -p "$OTA_STAGE"
+  cp "${tmp_dir}/version.json" "${OTA_STAGE}/version.json"
+  cp "${tmp_dir}/${bin_path}" "${OTA_STAGE}/${bin_path}"
+  echo "==> Restored verified live OTA artifact (${bin_path}) into web/public/ota/${BOARD}/"
   return 0
 }
 
-if [[ ! -f "${WEB_DIR}/public/ota/version.json" ]]; then
-  if ! restore_ota_from_dir "${HOSTING_PUBLIC}/ota"; then
+if [[ ! -f "${OTA_STAGE}/version.json" ]]; then
+  if ! restore_ota_from_dir "${HOSTING_PUBLIC}/ota/${BOARD}"; then
     if ! fetch_live_ota; then
       if [[ "$ALLOW_MISSING_OTA" == "true" ]]; then
         echo "WARNING: Proceeding without /ota/ artifacts (--allow-missing-ota)." >&2
       else
-        echo "ERROR: web/public/ota/version.json is missing and live /ota/ could not be fetched." >&2
+        echo "ERROR: web/public/ota/${BOARD}/version.json is missing and live /ota/${BOARD}/ could not be fetched." >&2
         echo "Deploying now would wipe /ota/ on Firebase Hosting." >&2
         echo "Run './scripts/release-firmware.sh --no-deploy' first, or pass '--allow-missing-ota' to override." >&2
         exit 1

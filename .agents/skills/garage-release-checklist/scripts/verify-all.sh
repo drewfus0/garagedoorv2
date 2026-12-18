@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Runs cross-stack verification gates across Git hygiene, Firebase RTDB rules,
-# ESP8266 firmware native tests + build, Web PWA build, and Android JUnit + lint.
+# ESP32 firmware native tests + lolin_d32_pro build, Web PWA build, and Android JUnit + lint.
 # Works in Git Bash on Windows as well as Linux/macOS.
 #
 # Usage:
@@ -78,7 +78,7 @@ if grep -rnE "innerHTML|outerHTML|insertAdjacentHTML" "$ROOT_DIR/web/src/"; then
 fi
 
 if grep -rn "setInsecure(" "$ROOT_DIR/firmware/src/" | grep -vE ':[0-9]+:\s*//' ; then
-  fail "setInsecure() found in firmware/src/ (use pinned Root CAs via BearSSL::X509List)."
+  fail "setInsecure() found in firmware/src/ (use the pinned Root CAs in root_certs.h via setCACert)."
 fi
 echo "    Hygiene OK."
 
@@ -89,12 +89,12 @@ else
   (cd "$ROOT_DIR/firebase/tests" && { [[ -d node_modules ]] || npm ci; } && npm run test:emulators)
 fi
 
-echo "==> [3/5] Running ESP8266 native C11 unit tests and d1_mini_pro build..."
+echo "==> [3/5] Running firmware native C11 unit tests and lolin_d32_pro build..."
 (cd "$ROOT_DIR/firmware" && pio test -e native)
 if [[ "$SKIP_FIRMWARE_BUILD" == "true" ]]; then
-  echo "    d1_mini_pro build skipped (--skip-firmware-build)."
+  echo "    lolin_d32_pro build skipped (--skip-firmware-build)."
 else
-  (cd "$ROOT_DIR/firmware" && pio run -e d1_mini_pro)
+  (cd "$ROOT_DIR/firmware" && pio run -e lolin_d32_pro)
 fi
 
 echo "==> [4/5] Running Web PWA TypeScript check and Vite build..."

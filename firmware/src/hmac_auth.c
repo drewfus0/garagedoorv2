@@ -2,10 +2,6 @@
 
 #include <string.h>
 
-#ifdef ARDUINO_ARCH_ESP8266
-#include <bearssl/bearssl_hmac.h>
-#endif
-
 static const char HEX_DIGITS[] = "0123456789abcdef";
 
 void hmac_bytes_to_hex(const uint8_t *bytes, size_t len, char *out_hex) {
@@ -33,31 +29,8 @@ static char to_lower_ascii(char c) {
     return c;
 }
 
-#ifdef ARDUINO_ARCH_ESP8266
-
-typedef struct {
-    br_hmac_key_context key_ctx;
-    br_hmac_context ctx;
-} HmacStream;
-
-static void hmac_stream_init(HmacStream *s, const uint8_t *key, size_t key_len) {
-    br_hmac_key_init(&s->key_ctx, &br_sha256_vtable, key, key_len);
-    br_hmac_init(&s->ctx, &s->key_ctx, 0U);
-}
-
-static void hmac_stream_update(HmacStream *s, const void *data, size_t len) {
-    if (len > 0U) {
-        br_hmac_update(&s->ctx, data, len);
-    }
-}
-
-static void hmac_stream_final(HmacStream *s, uint8_t out_mac[HMAC_SHA256_BYTES]) {
-    br_hmac_out(&s->ctx, out_mac);
-}
-
-#else
-
-// Portable FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA256 for native unit testing.
+// Portable FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA256. The same code runs on the device and in
+// the native unit tests, so the tested implementation is the shipped one.
 typedef struct {
     uint32_t state[8];
     uint64_t bit_count;
@@ -236,8 +209,6 @@ static void hmac_stream_final(HmacStream *s, uint8_t out_mac[HMAC_SHA256_BYTES])
     sha256_update(&outer, inner_hash, sizeof(inner_hash));
     sha256_final(&outer, out_mac);
 }
-
-#endif // ARDUINO_ARCH_ESP8266
 
 void hmac_sha256_raw(
     const uint8_t *key,

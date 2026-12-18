@@ -2,7 +2,7 @@
 #define GARAGEDOOR_LOCAL_API_H
 
 #include <Arduino.h>
-#include <ESP8266WebServer.h>
+#include <WebServer.h>
 
 #include "config_store.h"
 #include "door_sensor.h"
@@ -47,7 +47,7 @@ private:
     void handleOtaUpdate();
     void handleNotFound();
 
-    ESP8266WebServer server_;
+    WebServer server_;
     HmacAuth hmac_;
     ConfigStore *store_ = nullptr;
     WifiService *wifi_ = nullptr;

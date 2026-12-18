@@ -4,8 +4,9 @@
 #include "cloud_client.h"
 
 #include <ArduinoJson.h>
-#include <ESP8266WiFi.h>
 #include <FirebaseClient.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <sys/time.h>
 #include <time.h>
 
@@ -21,15 +22,15 @@ constexpr uint32_t STREAM_REOPEN_DELAY_MS = 50U;
 // keep the SSE stream continuously open instead of tearing down TLS on every tap.
 constexpr uint32_t ACK_DEBOUNCE_MS = 2500U;
 constexpr uint32_t SECRET_RETRY_BACKOFF_MS = 30000U;
+// Bounds a stalled TLS handshake (the ESP32 default is 120 s, which would freeze loop()).
+constexpr int TLS_HANDSHAKE_TIMEOUT_SEC = 15;
 
 CloudClient *gActiveCloudClient = nullptr;
 } // namespace
 
 struct CloudClient::Impl {
-    BearSSL::Session restSession;
-    BearSSL::Session streamSession;
-    BearSSL::WiFiClientSecure restSsl;
-    BearSSL::WiFiClientSecure streamSsl;
+    WiFiClientSecure restSsl;
+    WiFiClientSecure streamSsl;
     AsyncClientClass restClient;
     AsyncClientClass streamClient;
     UserAuth *userAuth = nullptr;
@@ -72,10 +73,10 @@ static void onFirebaseResult(AsyncResult &aResult) {
             String path = rtdb.dataPath();
             String payload = rtdb.to<String>();
             if (event == "put" || event == "patch") {
-                Serial.printf("[cloud] stream %s path=%s heap=%u\n",
+                Serial.printf("[cloud] stream %s path=%s heap=%lu\n",
                               event.c_str(),
                               path.c_str(),
-                              ESP.getFreeHeap());
+                              static_cast<unsigned long>(ESP.getFreeHeap()));
                 if (gActiveCloudClient != nullptr && path == "/" && payload != "null" && payload.length() > 2) {
                     cloudClientCallback(gActiveCloudClient, &payload);
                 }
@@ -106,12 +107,12 @@ void CloudClient::begin(
     WifiService *wifi,
     RelayController *relay,
     DoorSensor *sensor,
-    BearSSL::X509List *trustAnchors) {
+    const char *caBundlePem) {
     store_ = store;
     wifi_ = wifi;
     relay_ = relay;
     sensor_ = sensor;
-    trustAnchors_ = trustAnchors;
+    caBundlePem_ = caBundlePem;
     gActiveCloudClient = this;
 }
 
@@ -203,7 +204,7 @@ bool CloudClient::consumeRebootRequested() {
 }
 
 void CloudClient::startFirebase() {
-    if (started_ || stopped_ || !hasCredentials() || trustAnchors_ == nullptr) {
+    if (started_ || stopped_ || !hasCredentials() || caBundlePem_ == nullptr) {
         return;
     }
 
@@ -212,18 +213,13 @@ void CloudClient::startFirebase() {
 
     impl_ = new Impl();
 
-    // Pin Root CAs via BearSSL::X509List — never call setInsecure().
-    // Single-active-TLS design keeps ~24 KB free heap during every handshake on ESP8266.
-    time_t now = time(nullptr);
-    impl_->restSsl.setTrustAnchors(trustAnchors_);
-    impl_->restSsl.setX509Time(now);
-    impl_->restSsl.setBufferSizes(2048, 1024);
-    impl_->restSsl.setSession(&impl_->restSession);
-
-    impl_->streamSsl.setTrustAnchors(trustAnchors_);
-    impl_->streamSsl.setX509Time(now);
-    impl_->streamSsl.setBufferSizes(2048, 512);
-    impl_->streamSsl.setSession(&impl_->streamSession);
+    // Pin Root CAs (mbedTLS checks validity against the NTP-synced clock); never setInsecure().
+    // The one-TLS-session-at-a-time flow (pause SSE for writes) is kept from the ESP8266 build,
+    // where heap forced it; it is proven on hardware and keeps write/ack ordering unchanged.
+    impl_->restSsl.setCACert(caBundlePem_);
+    impl_->restSsl.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_SEC);
+    impl_->streamSsl.setCACert(caBundlePem_);
+    impl_->streamSsl.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_SEC);
 
     impl_->userAuth = new UserAuth(
         fb.apiKey.c_str(),
@@ -231,9 +227,9 @@ void CloudClient::startFirebase() {
         fb.password.c_str(),
         3000 /* refresh token before 3600s expiry */);
 
-    Serial.printf("[cloud] Starting FirebaseClient for device '%s' (freeHeap=%u)\n",
+    Serial.printf("[cloud] Starting FirebaseClient for device '%s' (freeHeap=%lu)\n",
                   deviceId.c_str(),
-                  ESP.getFreeHeap());
+                  static_cast<unsigned long>(ESP.getFreeHeap()));
 
     initializeApp(impl_->restClient, impl_->app, getAuth(*impl_->userAuth), onFirebaseResult, "authTask");
     impl_->app.getApp<RealtimeDatabase>(impl_->db);
@@ -258,14 +254,13 @@ void CloudClient::startCommandStream() {
         return;
     }
     impl_->restSsl.stop();
-    impl_->streamSsl.setX509Time(time(nullptr));
     impl_->streamClient.setSSEFilters("get,put,patch,keep-alive,cancel,auth_revoked");
     String cmdPath = "/devices/" + store_->config().deviceId + "/command";
     impl_->db.get(impl_->streamClient, cmdPath.c_str(), onFirebaseResult, true /* SSE */, "cmdStream");
     streamStarted_ = true;
-    Serial.printf("[cloud] Opened command SSE stream on %s (freeHeap=%u)\n",
+    Serial.printf("[cloud] Opened command SSE stream on %s (freeHeap=%lu)\n",
                   cmdPath.c_str(),
-                  ESP.getFreeHeap());
+                  static_cast<unsigned long>(ESP.getFreeHeap()));
 }
 
 void CloudClient::publishInitialNodes() {
@@ -297,7 +292,6 @@ void CloudClient::publishMeta() {
     String json;
     serializeJson(doc, json);
 
-    impl_->restSsl.setX509Time(time(nullptr));
     String path = "/devices/" + cfg.deviceId + "/meta";
     impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setMeta");
     lastPublishedIp_ = currentIp;
@@ -308,7 +302,6 @@ void CloudClient::publishLocalSecret() {
         return;
     }
     const DeviceConfig &cfg = store_->config();
-    impl_->restSsl.setX509Time(time(nullptr));
     String path = "/devices/" + cfg.deviceId + "/localSecret";
     impl_->db.set<String>(impl_->restClient, path.c_str(), cfg.localSecret, onFirebaseResult, "setSecret");
 }
@@ -331,7 +324,6 @@ void CloudClient::publishState() {
     String json;
     serializeJson(doc, json);
 
-    impl_->restSsl.setX509Time(time(nullptr));
     String path = "/devices/" + cfg.deviceId + "/state";
     impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setState");
 }
@@ -351,7 +343,7 @@ void CloudClient::flushPendingWrites() {
     if (impl_ == nullptr || !ready_) {
         return;
     }
-    // Pause SSE stream first so restSsl gets ~24 KB free heap for its BearSSL TLS handshake.
+    // Pause the SSE stream first so only one TLS session is active (see startFirebase()).
     pauseCommandStream();
 
     if (ackPending_) {
@@ -363,8 +355,7 @@ void CloudClient::flushPendingWrites() {
         String json;
         serializeJson(doc, json);
 
-        impl_->restSsl.setX509Time(time(nullptr));
-        String path = "/devices/" + store_->config().deviceId + "/commandAck";
+            String path = "/devices/" + store_->config().deviceId + "/commandAck";
         impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setAck");
         ackPending_ = false;
     }
@@ -503,7 +494,7 @@ void CloudClient::loop() {
         }
     }
 
-    // Real-time safety: never run BearSSL TLS handshakes while the 300 ms relay pulse is active.
+    // Real-time safety: never run TLS handshakes while the 300 ms relay pulse is active.
     // This guarantees an exact 300 ms pulse (never swallowed or stretched by TLS latency).
     if (relay_ != nullptr && relay_controller_is_energized(relay_)) {
         return;
@@ -532,7 +523,7 @@ void CloudClient::loop() {
         return;
     }
 
-    // If token refresh is underway (app not ready), pause SSE stream so auth handshake has full heap.
+    // If token refresh is underway (app not ready), pause the SSE stream (one TLS session at a time).
     if (streamStarted_ && !impl_->app.ready()) {
         pauseCommandStream();
     }

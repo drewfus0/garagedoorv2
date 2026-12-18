@@ -1,7 +1,7 @@
 #include "wifi_service.h"
 
-#include <ESP8266WiFi.h>
-#include <ESP8266mDNS.h>
+#include <ESPmDNS.h>
+#include <WiFi.h>
 
 #include "version.h"
 
@@ -19,8 +19,9 @@ void WifiService::begin(ConfigStore *store) {
     WiFi.persistent(false);
     WiFi.setAutoReconnect(true);
 
+    // ESP32: the DHCP hostname must be set before the WiFi driver starts (first WiFi.mode()).
     String hostname = "garage-" + store_->config().deviceId;
-    WiFi.hostname(hostname);
+    WiFi.setHostname(hostname.c_str());
 
     if (!hasEnabledNetwork()) {
         Serial.println(F("[wifi] No enabled WiFi networks configured; entering AP setup mode"));
@@ -233,9 +234,6 @@ void WifiService::loop(bool deferBlockingScans) {
             break;
 
         case WifiModeState::CONNECTED_STA:
-            if (mdnsRunning_) {
-                MDNS.update();
-            }
             if (WiFi.status() != WL_CONNECTED) {
                 if (staLostSinceMs_ == 0) {
                     staLostSinceMs_ = nowMs;

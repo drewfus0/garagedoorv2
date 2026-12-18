@@ -23,7 +23,7 @@ typedef struct {
     uint32_t cooldown_ms;
     uint32_t state_started_ms;
     // True once the current pulse's timer has started. A trigger only arms the pulse; the
-    // timer starts on the first tick, which is the same call that drives GPIO5 HIGH. This keeps
+    // timer starts on the first tick, which is the same call that drives the relay pin HIGH. This keeps
     // the full pulse length even when other work runs between trigger and the pin write.
     bool pulse_timer_started;
 } RelayController;
