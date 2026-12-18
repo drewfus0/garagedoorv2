@@ -1076,6 +1076,21 @@ describe("Self-registering adoption (invites and pending records)", () => {
     await assertSucceeds(get(ref(device, `/deviceDirectory/${ID}/name`)));
   });
 
+  it("approval can hand the device its name in adoptedName; the device reads and clears it", async () => {
+    const admin = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(set(ref(admin, `/devices/${DEVICE_A_ID}/adoptedName`), "Side Door"));
+    await assertFails(set(ref(admin, `/devices/${DEVICE_A_ID}/adoptedName`), ""));
+    await assertFails(set(ref(admin, `/devices/${DEVICE_A_ID}/adoptedName`), "x".repeat(65)));
+    const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(get(ref(device, `/devices/${DEVICE_A_ID}/adoptedName`)));
+    await assertFails(set(ref(device, `/devices/${DEVICE_A_ID}/adoptedName`), "Mine"));
+    await assertSucceeds(remove(ref(device, `/devices/${DEVICE_A_ID}/adoptedName`)));
+    for (const uid of [MANAGER_UID, TOGGLE_MEMBER_UID, DEVICE_B_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/adoptedName`), "Hijack"));
+    }
+  });
+
   it("members, managers and other devices cannot read or clear pending records", async () => {
     for (const uid of [MANAGER_UID, OTA_MEMBER_UID, DEVICE_A_UID]) {
       const db = testEnv.authenticatedContext(uid).database();

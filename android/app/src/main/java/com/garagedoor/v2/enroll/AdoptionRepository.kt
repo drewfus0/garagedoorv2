@@ -103,8 +103,12 @@ class AdoptionRepository(
     suspend fun approve(pending: PendingAdoption, name: String) {
         val owner = database.getReference("accessControl/deviceOwners").child(pending.deviceId).get().await()
             .getValue(String::class.java)
+        val cleanName = name.trim().take(64).ifEmpty { "Garage Door" }
         val updates = mutableMapOf<String, Any?>(
-            "deviceDirectory/${pending.deviceId}" to mapOf("name" to name.trim().take(64).ifEmpty { "Garage Door" }),
+            "deviceDirectory/${pending.deviceId}" to mapOf("name" to cleanName),
+            // Read by the device once adopted; admin apps copy the device's old reported name back
+            // into deviceDirectory before it goes live, so the directory alone can't carry it.
+            "devices/${pending.deviceId}/adoptedName" to cleanName,
             "adoptionInvites/${pending.deviceId}" to null,
             "pendingAdoptions/${pending.deviceId}" to null
         )

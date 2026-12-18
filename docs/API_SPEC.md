@@ -175,9 +175,13 @@ A device built with the project's API key and database URL (`BOOTSTRAP_FIREBASE_
 5. **Approve.** The admin's app recomputes the proof from the sticker password (kept only in that app's
    memory) and refuses to approve a mismatch. Approval is one update: `accessControl/devices/{uid}`,
    `accessControl/deviceOwners/{deviceId}` (replacing and unmapping a previous account for the same board),
-   `deviceDirectory/{deviceId}: { name }`, and the invite and record deleted. Reject deletes both.
-6. **Live.** Every 10 s the device tries to read `/devices/{deviceId}/meta`; once that works the admin has
-   mapped it. It takes its name from `deviceDirectory`, saves `adopted`, and starts normal cloud sync.
+   `deviceDirectory/{deviceId}: { name }`, `devices/{deviceId}/adoptedName` (same name), and the invite and
+   record deleted. Reject deletes both.
+6. **Live.** Every 10 s the device tries to read `/devices/{deviceId}/meta`; two successful reads in a row
+   mean the admin has mapped it (a refused read, including an empty result, never counts). It takes its
+   name from `adoptedName` and deletes that node, saves `adopted`, and starts normal cloud sync.
+   `adoptedName` exists because admin apps copy each device's reported name into `deviceDirectory`, which
+   would put the old name back before the device goes live. Admins write it; only that device deletes it.
 
 Until adopted, the device counts as unenrolled: its setup network stays up and `localSecret` keeps full
 access. A login handed over by the app's own enrollment flow (`POST /api/v1/device`) counts as registered

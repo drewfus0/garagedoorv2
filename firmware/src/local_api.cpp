@@ -208,6 +208,13 @@ void LocalApi::begin(
     server_.on("/api/v1/wifi/networks", HTTP_DELETE, [this]() { handleWifiDelete(); });
     server_.on("/api/v1/device", HTTP_POST, [this]() { handleDeviceUpdate(); });
     server_.on("/api/v1/ota/update", HTTP_POST, [this]() { handleOtaUpdate(); });
+    // OS connectivity checks from phones and laptops on the setup network. Answering them explicitly
+    // (redirect to the setup page) avoids the core's "request handler not found" log on every probe
+    // and makes the captive-portal page pop up.
+    for (const char *probe : {"/generate_204", "/gen_204", "/hotspot-detect.html", "/library/test/success.html",
+                              "/connecttest.txt", "/ncsi.txt", "/redirect", "/canonical.html", "/success.txt"}) {
+        server_.on(probe, HTTP_GET, [this]() { handleNotFound(); });
+    }
     server_.onNotFound([this]() { handleNotFound(); });
 
     server_.begin();

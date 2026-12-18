@@ -95,8 +95,12 @@ export async function closeAdoption(deviceId: string): Promise<void> {
  */
 export async function approveAdoption(pending: PendingAdoption, name: string): Promise<void> {
   const owner = (await get(ref(db, `/accessControl/deviceOwners/${pending.deviceId}`))).val() as string | null;
+  const cleanName = name.trim().slice(0, 64) || "Garage Door";
   const updates: Record<string, unknown> = {
-    [`deviceDirectory/${pending.deviceId}`]: { name: name.trim().slice(0, 64) || "Garage Door" },
+    [`deviceDirectory/${pending.deviceId}`]: { name: cleanName },
+    // The device reads this once adopted. deviceDirectory alone isn't enough: admin apps copy each
+    // device's reported (still old) name back into the directory before the device goes live.
+    [`devices/${pending.deviceId}/adoptedName`]: cleanName,
     [`adoptionInvites/${pending.deviceId}`]: null,
     [`pendingAdoptions/${pending.deviceId}`]: null,
   };

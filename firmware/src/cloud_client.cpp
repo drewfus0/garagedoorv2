@@ -948,7 +948,10 @@ void CloudClient::onAdoptionResult(const String &tag, const String *payload, con
         char value[65];
         const char *name = payload != nullptr ? lan_rtdb_string(payload->c_str(), value, sizeof(value)) : nullptr;
         adoptName_ = name != nullptr ? String(name) : String();
-        adoptNameDone_ = true;
+        adoptNameDone_ = payload != nullptr;  // a failed read is retried; a missing name is fine
+        if (payload == nullptr) {
+            adoptName_ = String();
+        }
     }
 }
 
@@ -965,12 +968,15 @@ void CloudClient::serviceAdoption(uint32_t nowMs) {
 
     if (adoptApproved_) {
         if (!adoptNameDone_) {
-            String path = "/deviceDirectory/" + deviceId + "/name";
+            // Set by the approving admin (deviceDirectory can be overwritten with the old name).
+            String path = "/devices/" + deviceId + "/adoptedName";
             adoptBusy_ = true;
             impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "adoptName");
             return;
         }
         if (store_->markAdopted(adoptName_)) {
+            String path = "/devices/" + deviceId + "/adoptedName";
+            impl_->db.remove(impl_->restClient, path.c_str(), onFirebaseResult, "adoptNameClear");
             Serial.printf("[adopt] Adoption saved (name '%s'); starting normal cloud sync\n", cfg.name.c_str());
             adoptApproved_ = false;
             adoptNameDone_ = false;

@@ -204,6 +204,11 @@
           "$other": { ".validate": false }
         },
 
+        "adoptedName": {
+          ".write": "auth != null && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (root.child('accessControl/devices').child(auth.uid).val() === $deviceId && !newData.exists()))",
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64"
+        },
+
         "lanKeyRequests": {
           "$uid": {
             ".write": "auth != null && ((auth.uid === $uid && newData.exists() && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users'))) || (root.child('accessControl/devices').child(auth.uid).val() === $deviceId && !newData.exists()))",
