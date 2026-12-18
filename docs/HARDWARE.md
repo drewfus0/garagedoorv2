@@ -4,10 +4,10 @@
 
 | Property | Value |
 | :--- | :--- |
-| **Board** | LOLIN D32 PRO v2.0.0 (ESP32-WROVER, dual core 240 MHz) |
+| **Board** | LOLIN D32 PRO (ESP32-WROVER, ESP32-D0WDQ6 rev 1.0, dual core 240 MHz) |
 | **PlatformIO Env** | `lolin_d32_pro` (`espressif32@6.12.0` = Arduino-ESP32 core 2.0.17, ESP-IDF 4.4) |
-| **Memory** | ~320 KB internal RAM, 4 MB usable PSRAM (unused), 16 MB flash |
-| **Partitions** | `default_16MB.csv`: two 6.25 MB OTA app slots + ~3.4 MB LittleFS (`spiffs` label) |
+| **Memory** | ~320 KB internal RAM, 4 MB PSRAM (unused), 4 MB flash. Some D32 PROs have 16 MB; `esptool.py flash_id` tells. |
+| **Partitions** | `min_spiffs.csv`: two 1.9 MB OTA app slots + 128 KB LittleFS (`spiffs` label) |
 | **USB / Serial** | Micro-USB, CH340C with auto-reset; monitor `115200` baud, upload `921600` baud |
 | **Power** | 5 V USB. The LiPo connector is deliberately unused: with mains down the opener has no power either. |
 

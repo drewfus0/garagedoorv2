@@ -19,7 +19,10 @@ Reference notes for the LOLIN D32 PRO v2.0.0 (`lolin_d32_pro`) firmware. Wiring 
 
 - ~320 KB internal DRAM; static RAM is ~15.6 % at 2.1.0-alpha.1, so heap is no longer the tight constraint it was
   on the ESP8266. PSRAM (4 MB usable) is not used.
-- `default_16MB.csv`: two 6.25 MB OTA slots; firmware is ~1.2 MB. LittleFS mounts the `spiffs` data partition.
+- The bench board has **4 MB** flash (the PlatformIO board default). `min_spiffs.csv`: two 1.9 MB OTA slots;
+  firmware is ~1.2 MB, so watch growth. LittleFS (128 KB) mounts the `spiffs` data partition. A partition table
+  bigger than the chip makes the bootloader reset in a silent loop (`rst:0x3 (SW_RESET)` right after `entry`).
+- Changing the partition table needs a USB flash; OTA cannot move partitions.
 - `loop()` runs in the Arduino loop task (8 KB stack): keep large buffers on the heap.
 - Boot log prints `freeHeap`, `maxAlloc` and `psram`; `/api/v1/status` reports `freeHeap`.
 

@@ -40,6 +40,9 @@ cd firmware && pio run -e lolin_d32_pro
 The first build downloads the ESP32 toolchain into `~/.platformio`. If it fails with `No module named 'intelhex'`, install it into the Python that runs PlatformIO (`pio system info` shows it): `python -m pip install --user intelhex`.
 
 ### USB Flashing
+If esptool fails with `Wrong boot mode detected (0x37)`, the CH340 auto-reset is too quick for this board (it has
+no BOOT button). Create an `esptool.cfg` with `[esptool]` and `reset_delay = 1.0`, and point `ESPTOOL_CFGFILE` at it.
+
 1. Find the board's serial port (works on Windows, Linux, and macOS):
    ```bash
    pio device list
