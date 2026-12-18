@@ -8,6 +8,8 @@ export type DeviceAction = "toggle" | "ota_update" | "reboot" | "rotate_secret";
 export interface DeviceMeta {
   name?: string;
   firmwareVersion?: string;
+  /** OTA channel (OTA_BOARD); absent on current firmware, which is all lolin_d32_pro. */
+  board?: string;
   ip?: string;
   mac?: string;
   bootAtSec?: number;

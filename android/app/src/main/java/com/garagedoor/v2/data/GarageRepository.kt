@@ -104,6 +104,7 @@ class GarageRepository(
                         ?: DoorState.UNKNOWN,
                     firmwareVersion = lan?.firmwareVersion ?: cloud?.firmwareVersion,
                     lanEndpoint = lan?.endpoint,
+                    board = cloud?.board,
                     ip = lan?.endpoint?.host
                         ?: (if (useLanStatus) activeLanStatus?.dto?.ip?.takeIf { it.isNotBlank() } else null)
                         ?: cloud?.ip,

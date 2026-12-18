@@ -100,6 +100,8 @@ data class CloudDeviceSnapshot(
     val id: String,
     val name: String? = null,
     val firmwareVersion: String? = null,
+    /** OTA channel from meta/board; absent on current firmware (all lolin_d32_pro). */
+    val board: String? = null,
     val ip: String? = null,
     val doorState: DoorState = DoorState.UNKNOWN,
     val updatedAtSec: Long? = null,
@@ -121,6 +123,8 @@ data class GarageDevice(
     val doorState: DoorState,
     val firmwareVersion: String?,
     val lanEndpoint: LanEndpoint?,
+    /** OTA channel; null means FirmwareVersions.DEFAULT_OTA_BOARD. */
+    val board: String? = null,
     val ip: String?,
     val rssi: Int?,
     val ssid: String? = null,

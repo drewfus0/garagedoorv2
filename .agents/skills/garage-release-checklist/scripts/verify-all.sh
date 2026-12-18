@@ -97,8 +97,8 @@ else
   (cd "$ROOT_DIR/firmware" && pio run -e lolin_d32_pro)
 fi
 
-echo "==> [4/5] Running Web PWA TypeScript check and Vite build..."
-(cd "$ROOT_DIR/web" && { [[ -d node_modules ]] || npm ci; } && npm run build)
+echo "==> [4/5] Running Web PWA unit tests, TypeScript check and Vite build..."
+(cd "$ROOT_DIR/web" && { [[ -d node_modules ]] || npm ci; } && npm test && npm run build)
 
 echo "==> [5/5] Running Android JUnit unit tests and Lint..."
 if [[ "$SKIP_ANDROID" == "true" ]]; then

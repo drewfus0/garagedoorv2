@@ -38,6 +38,10 @@ fun resolveStoreFile(path: String): File {
 val updateManifestUrl = providers.gradleProperty("updateManifestUrl")
     .orElse("https://rainbowgarage-v2.web.app/apk/latest.json")
 
+// Where the app looks up the latest published firmware (ota/<board>/version.json, from scripts/release-firmware.sh).
+val otaBaseUrl = providers.gradleProperty("otaBaseUrl")
+    .orElse("https://rainbowgarage-v2.web.app/ota")
+
 android {
     namespace = "com.garagedoor.v2"
     compileSdk = 34
@@ -50,6 +54,7 @@ android {
         versionName = "2.0.6"
 
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${updateManifestUrl.get()}\"")
+        buildConfigField("String", "OTA_BASE_URL", "\"${otaBaseUrl.get()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

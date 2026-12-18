@@ -10,6 +10,7 @@ import {
   type DeviceRecord,
 } from "./devices";
 import { projectId } from "./firebase";
+import { DEFAULT_OTA_BOARD, latestFirmwareVersion } from "./firmwareUpdates";
 import {
   openConfirmDialog,
   readDeviceLevelSelects,
@@ -22,6 +23,7 @@ import {
   approveAccessRequest,
   cancelAccessRequest,
   canManageUsersLevel,
+  canOtaRebootLevel,
   denyAccessRequest,
   devicesNeedingSecretRotation,
   DEVICE_ACCESS_LEVELS,
@@ -149,6 +151,8 @@ let requestsUnsub: Unsubscribe | null = null;
 let latestDirectory: DeviceDirectoryEntry[] = [];
 let latestSelfRequest: AccessRequestRecord | null = null;
 let latestDevices: DeviceRecord[] = [];
+/** Latest published firmware per OTA board, for the "update available" hint. */
+const latestFirmwareByBoard = new Map<string, string | null>();
 let latestUsers: UserAccessRecord[] = [];
 let latestRequests: AccessRequestRecord[] = [];
 let addUserControls = new Map<string, HTMLSelectElement>();
@@ -340,7 +344,23 @@ function rerenderDevices(): void {
   }, {
     myUid: currentUser?.uid,
     userNames: new Map(latestUsers.map((u) => [u.uid, u.displayName || u.email || "another user"])),
-  });
+  }, latestFirmwareByBoard);
+}
+
+/** Looks up the published firmware for boards of devices this user can update; re-renders on change. */
+async function refreshLatestFirmware(): Promise<void> {
+  const boards = new Set(
+    latestDevices.filter((d) => canOtaRebootLevel(d.accessLevel)).map((d) => d.meta?.board ?? DEFAULT_OTA_BOARD)
+  );
+  let changed = false;
+  for (const board of boards) {
+    const version = await latestFirmwareVersion(board);
+    if (latestFirmwareByBoard.get(board) !== version) {
+      latestFirmwareByBoard.set(board, version);
+      changed = true;
+    }
+  }
+  if (changed) rerenderDevices();
 }
 
 function refreshAddUserFormOptions(): void {
@@ -593,6 +613,7 @@ function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
       }
       showView(activeTab);
       rerenderDevices();
+      void refreshLatestFirmware();
       renderSelfRequestBanners();
       if (canManage) {
         refreshAddUserFormOptions();
@@ -936,6 +957,7 @@ addUserForm.addEventListener("submit", async (event) => {
 window.setInterval(() => {
   if (!viewDashboard.hidden && latestDevices.length > 0) {
     rerenderDevices();
+    void refreshLatestFirmware();
   }
 }, 30_000);
 
@@ -988,6 +1010,17 @@ async function showAndroidApkLink(): Promise<void> {
   androidDownloadLink.href = manifest.url;
   androidDownloadCard.hidden = false;
 }
+
+// Web build stamp (vite.config.ts), so you can tell which deploy a browser is running.
+function showBuildInfo(): void {
+  const el = document.getElementById("build-info");
+  if (!el) return;
+  const built = new Date(__BUILD_INFO__.builtAt);
+  const when = Number.isNaN(built.getTime()) ? "" : ` · built ${built.toLocaleString()}`;
+  el.textContent = `Web ${__BUILD_INFO__.commit}${__BUILD_INFO__.dirty ? "+dirty" : ""}${when}`;
+  el.title = __BUILD_INFO__.builtAt;
+}
+showBuildInfo();
 
 subscribeAuth((user) => {
   currentUser = user;

@@ -58,6 +58,7 @@ import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.data.SelfAccessState
 import com.garagedoor.v2.data.ToggleActivity
 import com.garagedoor.v2.data.ToggleEvent
+import com.garagedoor.v2.update.FirmwareVersions
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -76,6 +77,12 @@ fun DashboardScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingConfirm by remember { mutableStateOf<Pair<GarageDevice, DeviceAction>?>(null) }
     var showRequestDoorDialog by remember { mutableStateOf(false) }
+    // Newer published firmware a device would install on an OTA check, for users who can start one.
+    fun firmwareUpdateFor(device: GarageDevice): String? {
+        if (!state.offlineLanMode && !device.accessLevel.canOtaReboot) return null
+        val latest = state.latestFirmwareByBoard[device.board ?: FirmwareVersions.DEFAULT_OTA_BOARD]
+        return FirmwareVersions.availableUpdate(device.firmwareVersion, latest)
+    }
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage
@@ -87,11 +94,14 @@ fun DashboardScreen(
 
     pendingConfirm?.let { (device, action) ->
         val (title, message, confirmLabel) = when (action) {
-            DeviceAction.OTA_UPDATE -> Triple(
-                "Check OTA Update?",
-                "The controller downloads a newer firmware image over HTTPS and installs it only if its SHA-256 and release signature are valid.",
-                "Check & Update"
-            )
+            DeviceAction.OTA_UPDATE -> {
+                val update = firmwareUpdateFor(device)
+                Triple(
+                    if (update != null) "Update ${device.name} to v$update?" else "Check OTA Update?",
+                    "The controller downloads a newer firmware image over HTTPS and installs it only if its SHA-256 and release signature are valid.",
+                    if (update != null) "Update" else "Check & Update"
+                )
+            }
             DeviceAction.ROTATE_SECRET -> Triple(
                 "Rotate LAN secret for ${device.name}?",
                 "The controller generates a new local secret and the old one stops working immediately. Apps of users who still have access pick up the new one automatically.",
@@ -323,6 +333,7 @@ fun DashboardScreen(
                     DeviceCard(
                         device = device,
                         recentToggle = recentToggle,
+                        firmwareUpdate = firmwareUpdateFor(device),
                         coolingDown = coolingDown,
                         offlineLanMode = state.offlineLanMode,
                         allowCloudActions = !state.offlineLanMode && state.user != null,
@@ -343,6 +354,7 @@ fun DashboardScreen(
 private fun DeviceCard(
     device: GarageDevice,
     recentToggle: ToggleEvent?,
+    firmwareUpdate: String?,
     coolingDown: Boolean,
     offlineLanMode: Boolean,
     allowCloudActions: Boolean,
@@ -373,6 +385,13 @@ private fun DeviceCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    firmwareUpdate?.let {
+                        Text(
+                            text = "Firmware v$it available",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
                 if (canConfigure) {
                     IconButton(onClick = onOpenConfig) {
@@ -471,7 +490,7 @@ private fun DeviceCard(
                         onClick = onRequestOta,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Check OTA")
+                        Text(firmwareUpdate?.let { "Update to v$it" } ?: "Check OTA")
                     }
                     if (allowCloudActions) {
                         OutlinedButton(

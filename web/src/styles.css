@@ -837,3 +837,15 @@ dialog::backdrop {
   background-color: var(--danger);
   color: #ffffff;
 }
+
+.meta-list dd.fw-update-available {
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.app-footer {
+  padding: 1rem;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--muted);
+}

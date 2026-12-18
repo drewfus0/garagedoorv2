@@ -1,5 +1,6 @@
 import type { DeviceAction, DeviceRecord } from "./devices";
 import { isFreshToggle, latestToggle, TOGGLE_STATUS_SHOW_MS } from "./toggleActivity";
+import { availableFirmwareUpdate, DEFAULT_OTA_BOARD } from "./firmwareUpdates";
 import {
   canManageUsersLevel,
   canOtaRebootLevel,
@@ -246,7 +247,8 @@ function patchDeviceCard(
   cooldownUntilByDevice: Map<string, number>,
   actions: DeviceCardActions,
   nowMs: number,
-  toggleCtx: ToggleStatusContext
+  toggleCtx: ToggleStatusContext,
+  latestFirmware: ReadonlyMap<string, string | null>
 ): void {
   const name = device.meta?.name || `Garage ${device.id}`;
   handle.deviceName = name;
@@ -278,7 +280,13 @@ function patchDeviceCard(
     handle.doorCueEl.textContent = door.cue;
   }
 
-  const fw = device.meta?.firmwareVersion ? `v${device.meta.firmwareVersion}` : "—";
+  const showOtaReboot = canOtaRebootLevel(device.accessLevel);
+  const fwUpdate = showOtaReboot
+    ? availableFirmwareUpdate(device.meta?.firmwareVersion, latestFirmware.get(device.meta?.board ?? DEFAULT_OTA_BOARD))
+    : null;
+  const fwBase = device.meta?.firmwareVersion ? `v${device.meta.firmwareVersion}` : "—";
+  const fw = fwUpdate ? `${fwBase} (v${fwUpdate} available)` : fwBase;
+  handle.firmwareDd.classList.toggle("fw-update-available", fwUpdate !== null);
   const ip = device.meta?.ip || "—";
   const ssid = device.state?.ssid?.trim();
   const rssiPart = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : undefined;
@@ -315,7 +323,8 @@ function patchDeviceCard(
     }
   }
 
-  const showOtaReboot = canOtaRebootLevel(device.accessLevel);
+  const otaLabel = fwUpdate ? `Update to v${fwUpdate}` : "Check OTA Update";
+  if (handle.otaBtn.textContent !== otaLabel) handle.otaBtn.textContent = otaLabel;
   const showCopy = Boolean(device.localSecret);
   handle.otaBtn.hidden = !showOtaReboot;
   handle.rebootBtn.hidden = !showOtaReboot;
@@ -331,7 +340,8 @@ export function renderDevices(
   devices: DeviceRecord[],
   cooldownUntilByDevice: Map<string, number>,
   actions: DeviceCardActions,
-  toggleCtx: ToggleStatusContext = { myUid: undefined, userNames: new Map() }
+  toggleCtx: ToggleStatusContext = { myUid: undefined, userNames: new Map() },
+  latestFirmware: ReadonlyMap<string, string | null> = new Map()
 ): void {
   if (devices.length === 0) {
     container.replaceChildren();
@@ -363,7 +373,7 @@ export function renderDevices(
   const nowMs = Date.now();
   devices.forEach((device, index) => {
     const handle = existingById.get(device.id) ?? createDeviceCard(device.id, actions);
-    patchDeviceCard(handle, device, cooldownUntilByDevice, actions, nowMs, toggleCtx);
+    patchDeviceCard(handle, device, cooldownUntilByDevice, actions, nowMs, toggleCtx, latestFirmware);
 
     const currentAtIndex = container.children[index] as HTMLElement | undefined;
     if (currentAtIndex !== handle.card) {

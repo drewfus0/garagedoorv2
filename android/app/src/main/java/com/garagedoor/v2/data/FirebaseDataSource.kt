@@ -246,6 +246,7 @@ class FirebaseDataSource(
                                 id = id,
                                 name = meta.child("name").getValue(String::class.java),
                                 firmwareVersion = meta.child("firmwareVersion").getValue(String::class.java),
+                                board = meta.child("board").getValue(String::class.java),
                                 ip = meta.child("ip").getValue(String::class.java),
                                 doorState = DoorState.fromWire(state.child("door").getValue(String::class.java)),
                                 updatedAtSec = state.child("updatedAtSec").getValue(Long::class.java),
@@ -321,6 +322,7 @@ class FirebaseDataSource(
                         cur.copy(
                             name = meta.child("name").getValue(String::class.java),
                             firmwareVersion = meta.child("firmwareVersion").getValue(String::class.java),
+                            board = meta.child("board").getValue(String::class.java),
                             ip = meta.child("ip").getValue(String::class.java)
                         )
                     }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.garagedoor.v2.BuildConfig
 import com.garagedoor.v2.GarageApp
 import com.garagedoor.v2.data.AccessRequestRecord
 import com.garagedoor.v2.data.CloudSyncState
@@ -20,8 +21,11 @@ import com.garagedoor.v2.data.UserRole
 import com.garagedoor.v2.local.LocalCallResult
 import com.garagedoor.v2.local.SavedWifiNetworkDto
 import com.garagedoor.v2.local.ScannedWifiNetworkDto
+import com.garagedoor.v2.update.FirmwareManifestChecker
+import com.garagedoor.v2.update.FirmwareVersions
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +57,9 @@ data class GarageUiState(
     val selectedConfigDeviceId: String? = null,
     val savedWifiNetworks: List<SavedWifiNetworkDto> = emptyList(),
     val scannedWifiNetworks: List<ScannedWifiNetworkDto> = emptyList(),
-    val isConfigBusy: Boolean = false
+    val isConfigBusy: Boolean = false,
+    /** Latest published firmware per OTA board, for the "update available" hint. */
+    val latestFirmwareByBoard: Map<String, String?> = emptyMap()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -67,6 +73,9 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<GarageUiState> = _uiState.asStateFlow()
 
     private val retryTrigger = MutableStateFlow(0)
+
+    private val firmwareChecker = FirmwareManifestChecker(BuildConfig.OTA_BASE_URL)
+    private var firmwareCheckJob: Job? = null
 
     init {
         app.nsdDiscovery.start()
@@ -133,6 +142,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
             }
             repo.observeMergedDevices(cloudFlow).collect { (cloudState, devices) ->
                 _uiState.update { it.copy(cloudState = cloudState, devices = devices) }
+                refreshLatestFirmware(devices)
                 val isAdmin = (_uiState.value.selfAccess as? SelfAccessState.Allowed)?.access?.isAdmin == true
                 if (isAdmin && cloudState is CloudSyncState.Connected) {
                     val entries = cloudState.devices.map {
@@ -266,6 +276,19 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    /** Looks up published firmware for boards of devices this user can update (cached by the checker). */
+    private fun refreshLatestFirmware(devices: List<GarageDevice>) {
+        if (firmwareCheckJob?.isActive == true) return
+        val boards = devices.filter { it.accessLevel.canOtaReboot }
+            .map { it.board ?: FirmwareVersions.DEFAULT_OTA_BOARD }
+            .toSet()
+        if (boards.isEmpty()) return
+        firmwareCheckJob = viewModelScope.launch {
+            val latest = boards.associateWith { firmwareChecker.latestVersion(it) }
+            _uiState.update { it.copy(latestFirmwareByBoard = it.latestFirmwareByBoard + latest) }
+        }
     }
 
     fun openUserManagement() {
