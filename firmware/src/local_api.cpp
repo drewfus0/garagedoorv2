@@ -69,7 +69,7 @@ pre{overflow:auto;font-size:.82rem;background:#8882;padding:.5rem;border-radius:
   <h3>WiFi Networks</h3>
   <div id="netList"></div>
   <label>SSID <input id="ssid" type="text" autocomplete="off"></label>
-  <label>Password (blank keeps existing on update) <input id="pass" type="password" autocomplete="off"></label>
+  <label>Password (blank keeps existing on update) <input id="pass" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
   <div class="row">
     <button id="btnAddWifi" type="button">Save WiFi</button>
     <button id="btnScan" type="button">Scan</button>
