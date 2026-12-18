@@ -40,8 +40,9 @@ cd firmware && pio run -e lolin_d32_pro
 The first build downloads the ESP32 toolchain into `~/.platformio`. If it fails with `No module named 'intelhex'`, install it into the Python that runs PlatformIO (`pio system info` shows it): `python -m pip install --user intelhex`.
 
 ### USB Flashing
-If esptool fails with `Wrong boot mode detected (0x37)`, the CH340 auto-reset is too quick for this board (it has
-no BOOT button). Create an `esptool.cfg` with `[esptool]` and `reset_delay = 1.0`, and point `ESPTOOL_CFGFILE` at it.
+The bench D32 PRO does not enter download mode on its own: auto-reset restarts it (RTS works) but never pulls GPIO0
+low, so esptool fails with `Wrong boot mode detected (0x37)` whatever the reset delay. The board has no BOOT button.
+To flash: jumper GPIO0 to GND, press RESET, upload, then remove the jumper and press RESET to boot the new firmware.
 
 1. Find the board's serial port (works on Windows, Linux, and macOS):
    ```bash
@@ -49,7 +50,7 @@ no BOOT button). Create an `esptool.cfg` with `[esptool]` and `reset_delay = 1.0
    ```
    Look for the CH340 entry (`COMx` on Windows, `/dev/ttyUSB*` on Linux). If the port is busy, close any open serial monitor first; on Linux `fuser -v /dev/ttyUSB*` shows the holder. Report unknown holders to the user rather than killing them.
 2. Ensure `firmware/include/secrets.h` exists (copied from `firmware/include/secrets.h.example`, gitignored). Without it the build falls back to the empty example values (no WiFi/Firebase bootstrap, OTA disabled).
-3. Upload (auto-reset via the CH340 RTS/DTR circuit; no buttons needed):
+3. Upload with the GPIO0 jumper in place (see above):
    ```bash
    cd firmware && pio run -e lolin_d32_pro -t upload --upload-port COM5          # Windows
    cd firmware && pio run -e lolin_d32_pro -t upload --upload-port /dev/ttyUSB0  # Linux
