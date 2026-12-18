@@ -15,6 +15,10 @@ data class AvailableUpdate(
     val versionName: String,
     val versionCode: Int,
     val downloadUrl: String,
+    /** Lower-case hex SHA-256 of the APK, or null if the manifest has none (then no in-app install). */
+    val sha256: String?,
+    /** APK size in bytes from the manifest, or null. */
+    val sizeBytes: Long?,
     /** True when the published APK is a different build type (debug vs release) than the installed one.
      *  Those are signed with different keys, so Android refuses to install it over this app. */
     val requiresReinstall: Boolean,
@@ -45,6 +49,8 @@ class UpdateChecker(
             "^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\.apk$"
         )
 
+        private val SHA256_HEX = Regex("^[0-9a-fA-F]{64}$")
+
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
@@ -65,6 +71,8 @@ class UpdateChecker(
                 versionName = obj.stringOrNull("versionName").orEmpty(),
                 versionCode = versionCode,
                 downloadUrl = downloadUrl,
+                sha256 = obj.stringOrNull("sha256")?.takeIf { SHA256_HEX.matches(it) }?.lowercase(),
+                sizeBytes = obj.intOrNull("size")?.toLong()?.takeIf { it > 0 },
                 requiresReinstall = variant != null && variant != installedVariant,
             )
         }

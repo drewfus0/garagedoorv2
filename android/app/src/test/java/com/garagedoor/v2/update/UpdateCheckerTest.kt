@@ -17,7 +17,8 @@ class UpdateCheckerTest {
 
     private fun manifest(versionCode: Any = 5, url: String = apkUrl, variant: String? = "release") =
         buildString {
-            append("""{"versionName":"2.1.0","versionCode":$versionCode,"url":"$url"""")
+            append("""{"versionName":"2.1.0","versionCode":$versionCode,"url":"$url","size":2589042""")
+            append(""","sha256":"${"AB".repeat(32)}"""")
             if (variant != null) append(""","variant":"$variant"""")
             append("}")
         }
@@ -29,6 +30,14 @@ class UpdateCheckerTest {
         assertEquals(5, update.versionCode)
         assertEquals(apkUrl, update.downloadUrl)
         assertFalse(update.requiresReinstall)
+        assertEquals("ab".repeat(32), update.sha256)
+        assertEquals(2589042L, update.sizeBytes)
+    }
+
+    @Test
+    fun badChecksumIsDropped() {
+        val json = manifest().replace("AB".repeat(32), "xyz")
+        assertNull(UpdateChecker.parseManifest(json, manifestUrl, 1, "release")!!.sha256)
     }
 
     @Test
