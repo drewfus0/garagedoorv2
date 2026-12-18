@@ -898,3 +898,106 @@ describe("Manager index consistency", () => {
     await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/meta`)));
   });
 });
+
+describe("Per-user LAN keys (key requests, keys, device grant checks)", () => {
+  const KEY = "e".repeat(64);
+  const reqPath = (uid, deviceId = DEVICE_A_ID) => `/devices/${deviceId}/lanKeyRequests/${uid}`;
+  const keyPath = (uid, deviceId = DEVICE_A_ID) => `/devices/${deviceId}/lanKeys/${uid}`;
+
+  it("users with any grant, and admins, can request their own key", async () => {
+    for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID, USER_UID, STRUCTURED_ADMIN_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertSucceeds(set(ref(db, reqPath(uid)), serverTimestamp()));
+    }
+  });
+
+  it("nobody can request a key for someone else, a device they lack, or with a made-up time", async () => {
+    const toggle = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertFails(set(ref(toggle, reqPath(OTA_MEMBER_UID)), serverTimestamp()));
+    await assertFails(set(ref(toggle, reqPath(TOGGLE_MEMBER_UID, DEVICE_B_ID)), serverTimestamp()));
+    await assertFails(set(ref(toggle, reqPath(TOGGLE_MEMBER_UID)), 1730000000000));
+    await assertFails(set(ref(toggle, reqPath(TOGGLE_MEMBER_UID)), { at: serverTimestamp() }));
+    const eve = testEnv.authenticatedContext(UNAUTHORIZED_UID).database();
+    await assertFails(set(ref(eve, reqPath(UNAUTHORIZED_UID)), serverTimestamp()));
+    const anon = testEnv.unauthenticatedContext().database();
+    await assertFails(set(ref(anon, reqPath("anon")), serverTimestamp()));
+  });
+
+  it("the device reads requests, deletes them, and publishes keys; other devices cannot", async () => {
+    const member = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertSucceeds(set(ref(member, reqPath(TOGGLE_MEMBER_UID)), serverTimestamp()));
+    const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(get(ref(device, `/devices/${DEVICE_A_ID}/lanKeyRequests`)));
+    await assertFails(set(ref(device, reqPath(TOGGLE_MEMBER_UID)), serverTimestamp()));
+    await assertSucceeds(remove(ref(device, reqPath(TOGGLE_MEMBER_UID))));
+    await assertSucceeds(set(ref(device, keyPath(TOGGLE_MEMBER_UID)), KEY));
+    await assertSucceeds(remove(ref(device, keyPath(TOGGLE_MEMBER_UID))));
+    for (const bad of ["E".repeat(64), "e".repeat(63), 42, { k: KEY }]) {
+      await assertFails(set(ref(device, keyPath(TOGGLE_MEMBER_UID)), bad));
+    }
+    const other = testEnv.authenticatedContext(DEVICE_B_UID).database();
+    await assertFails(set(ref(other, keyPath(TOGGLE_MEMBER_UID)), KEY));
+    await assertFails(get(ref(other, `/devices/${DEVICE_A_ID}/lanKeyRequests`)));
+  });
+
+  it("a key is readable only by its own user (and admins, who can read all devices)", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await set(ref(context.database(), keyPath(TOGGLE_MEMBER_UID)), KEY);
+    });
+    const own = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertSucceeds(get(ref(own, keyPath(TOGGLE_MEMBER_UID))));
+    for (const uid of [OTA_MEMBER_UID, MANAGER_UID, UNAUTHORIZED_UID, DEVICE_B_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(get(ref(db, keyPath(TOGGLE_MEMBER_UID))));
+    }
+    for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, keyPath(uid)), KEY));
+    }
+  });
+
+  it("a device can read any user's role and that user's grant on itself, nothing more", async () => {
+    const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(get(ref(device, `/accessControl/users/${STRUCTURED_ADMIN_UID}/role`)));
+    await assertSucceeds(get(ref(device, `/accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_A_ID}`)));
+    await assertSucceeds(get(ref(device, `/accessControl/users/${UNAUTHORIZED_UID}/devices/${DEVICE_A_ID}`)));
+    await assertFails(get(ref(device, `/accessControl/users/${TOGGLE_MEMBER_UID}/devices/${DEVICE_B_ID}`)));
+    await assertFails(get(ref(device, `/accessControl/users/${TOGGLE_MEMBER_UID}`)));
+    await assertFails(get(ref(device, `/accessControl/users/${TOGGLE_MEMBER_UID}/email`)));
+    await assertFails(get(ref(device, `/accessControl/users`)));
+    for (const uid of [TOGGLE_MEMBER_UID, UNAUTHORIZED_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(get(ref(db, `/accessControl/users/${STRUCTURED_ADMIN_UID}/role`)));
+      await assertFails(get(ref(db, `/accessControl/users/${OTA_MEMBER_UID}/devices/${DEVICE_A_ID}`)));
+    }
+  });
+
+  it("lan_recheck is allowed for admins and manage_users only, and the device can ack it", async () => {
+    const cmd = (uid, id) => ({ id, action: "lan_recheck", requestedAtMs: serverTimestamp(), requestedBy: uid });
+    const admin = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertSucceeds(set(ref(admin, `/devices/${DEVICE_B_ID}/command`), cmd(STRUCTURED_ADMIN_UID, "cmd-recheck-1")));
+    const mgr = testEnv.authenticatedContext(MANAGER_UID).database();
+    await assertSucceeds(set(ref(mgr, `/devices/${DEVICE_A_ID}/command`), cmd(MANAGER_UID, "cmd-recheck-2")));
+    await assertFails(set(ref(mgr, `/devices/${DEVICE_B_ID}/command`), cmd(MANAGER_UID, "cmd-recheck-3")));
+    for (const uid of [OTA_MEMBER_UID, TOGGLE_MEMBER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/command`), cmd(uid, "cmd-recheck-4")));
+    }
+    const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(
+      set(ref(device, `/devices/${DEVICE_A_ID}/commandAck`), {
+        id: "cmd-recheck-2",
+        status: "lan_rechecked",
+        handledAtSec: 1730000800,
+      })
+    );
+  });
+
+  it("the device can record the LAN caller's uid in localToggle", async () => {
+    const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    const entry = { status: "executed", from: "192.168.1.42", atSec: 1730000700 };
+    await assertSucceeds(set(ref(device, `/devices/${DEVICE_A_ID}/localToggle`), { ...entry, uid: TOGGLE_MEMBER_UID }));
+    await assertFails(set(ref(device, `/devices/${DEVICE_A_ID}/localToggle`), { ...entry, uid: "" }));
+    await assertFails(set(ref(device, `/devices/${DEVICE_A_ID}/localToggle`), { ...entry, uid: 7 }));
+  });
+});
