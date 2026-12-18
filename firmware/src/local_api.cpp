@@ -170,7 +170,11 @@ $("btnRefresh").onclick=()=>refreshAll().then(()=>log("Refreshed")).catch(e=>log
 $("btnToggle").onclick=()=>signedFetch("POST","/api/v1/toggle",{}).then(r=>log("Toggle: "+JSON.stringify(r))).catch(e=>log(e.message));
 $("btnAddWifi").onclick=()=>signedFetch("POST","/api/v1/wifi/networks",{ssid:$("ssid").value.trim(),password:$("pass").value,enabled:true}).then(r=>{log("Saved WiFi");$("pass").value="";return refreshAll();}).catch(e=>log(e.message));
 $("btnScan").onclick=()=>signedFetch("GET","/api/v1/wifi/scan").then(r=>{$("scanOut").hidden=false;$("scanOut").textContent=JSON.stringify(r.networks,null,2);}).catch(e=>log(e.message));
-refreshAll().catch(e=>log(e.message));
+// On the setup network of an unenrolled device, the device offers its secret (403 otherwise).
+fetch("/api/v1/setup/secret").then(r=>r.ok?r.json():null).catch(()=>null).then(d=>{
+  if(d&&d.localSecret){$("secret").value=d.localSecret;sessionStorage.setItem("localSecret",d.localSecret);checkSecret();log("Setup mode: the device filled in its local secret");}
+  return refreshAll();
+}).catch(e=>log(e.message));
 </script>
 </body>
 </html>
@@ -194,6 +198,7 @@ void LocalApi::begin(
 
     server_.on("/", HTTP_GET, [this]() { handleRoot(); });
     server_.on("/api/v1/info", HTTP_GET, [this]() { handleInfo(); });
+    server_.on("/api/v1/setup/secret", HTTP_GET, [this]() { handleSetupSecret(); });
     server_.on("/api/v1/challenge", HTTP_GET, [this]() { handleChallenge(); });
     server_.on("/api/v1/status", HTTP_GET, [this]() { handleStatus(); });
     server_.on("/api/v1/toggle", HTTP_POST, [this]() { handleToggle(); });
@@ -295,7 +300,35 @@ void LocalApi::handleInfo() {
     doc["firmwareVersion"] = FIRMWARE_VERSION;
     doc["apiVersion"] = LOCAL_API_VERSION;
     doc["mode"] = wifi_->modeStr();
+    doc["enrolled"] = isEnrolled();
 
+    String out;
+    serializeJson(doc, out);
+    sendJson(200, out);
+}
+
+bool LocalApi::isEnrolled() const {
+    const FirebaseConfig &fb = store_->config().firebase;
+    return !fb.apiKey.isEmpty() && !fb.databaseUrl.isEmpty() && !fb.email.isEmpty() && !fb.password.isEmpty();
+}
+
+bool LocalApi::clientOnSetupAp() {
+    IPAddress client = server_.client().remoteIP();
+    IPAddress ap = WiFi.softAPIP();
+    return client[0] == ap[0] && client[1] == ap[1] && client[2] == ap[2];
+}
+
+// Trust on first use: an unenrolled device hands its LAN secret to clients that joined its own
+// WPA2 setup network (whose password is derived from the private FACTORY_AP_SALT). Once the device
+// has a Firebase login it never reveals the secret here again, and never over the home LAN.
+void LocalApi::handleSetupSecret() {
+    if (!wifi_->isApMode() || !clientOnSetupAp() || isEnrolled()) {
+        sendError(403, "not_in_setup", "The secret is only shown to setup-network clients of an unenrolled device");
+        return;
+    }
+    JsonDocument doc;
+    doc["deviceId"] = store_->config().deviceId;
+    doc["localSecret"] = store_->config().localSecret;
     String out;
     serializeJson(doc, out);
     sendJson(200, out);

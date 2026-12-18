@@ -36,6 +36,9 @@ private:
 
     void handleRoot();
     void handleInfo();
+    void handleSetupSecret();
+    bool isEnrolled() const;
+    bool clientOnSetupAp();
     void handleChallenge();
     void handleStatus();
     void handleToggle();
