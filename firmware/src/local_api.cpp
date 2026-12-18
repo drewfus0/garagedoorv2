@@ -380,7 +380,9 @@ void LocalApi::handleToggle() {
     }
 
     uint32_t nowMs = millis();
+    String from = server_.client().remoteIP().toString();
     if (!relay_controller_trigger(relay_, nowMs)) {
+        Serial.printf("[api] LAN toggle from %s rejected by cooldown\n", from.c_str());
         JsonDocument doc;
         doc["error"] = "cooldown";
         doc["cooldownRemainingMs"] = relay_controller_cooldown_remaining_ms(relay_, nowMs);
@@ -390,6 +392,7 @@ void LocalApi::handleToggle() {
         return;
     }
 
+    Serial.printf("[api] LAN toggle from %s\n", from.c_str());
     JsonDocument doc;
     doc["status"] = "triggered";
     doc["pulseMs"] = relay_->pulse_ms;
