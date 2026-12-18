@@ -1,6 +1,6 @@
 # Per-user LAN keys and self-service adoption
 
-Design doc, 2026-12-18. Living copy: <https://claude.ai/artifact/FmMWcnEMqmVVJtXuFGzAJA>. Status: phases 1 and 2 done (firmware 2.1.0-alpha.10, Android 2.0.9, rules deployed); phase 3 next.
+Design doc, 2026-12-18. Living copy: <https://claude.ai/artifact/FmMWcnEMqmVVJtXuFGzAJA>. Status: phases 1 to 3 done (firmware 2.1.0-alpha.17, Android 2.0.13, rules deployed); phase 4 (remove `localSecret`) next.
 
 ## Summary
 
@@ -208,12 +208,14 @@ Ship in four phases, each releasable alone; the quick wins in phase 1 don't depe
 
 1. **Quick wins (done 2026-12-18).** Add the factory-reset touch pad, the `deviceOwners` rule refusing a second uid for a mapped deviceId, and an automatic `rotate_secret` when enrollment completes. Level checks on the LAN API have to wait for phase 2: a shared secret carries no identity, so the device can't tell an `ota_reboot` caller from an admin.
 2. **Per-user keys alongside `localSecret` (done 2026-12-18).** Add key requests, `lanKeys`, device-side access checks, `lan_recheck`, the `X-User` header and level checks, and bump `apiVersion` to 2. The device accepts both credentials. Android prefers the user key whenever the device has issued one.
-3. **Self-registering adoption (in progress).** Add invites, pending records, the proof check, and the captive-portal WiFi page. Keep the current Android flow as a fallback until the new one has been bench-tested.
+3. **Self-registering adoption (done 2026-12-19).** Add invites, pending records, the proof check, and the captive-portal WiFi page. Keep the current Android flow as a fallback until the new one has been bench-tested.
 4. **Remove `localSecret`.** Once user keys are confirmed working on the bench device, drop the shared secret, its rules node, `rotate_secret`, and the rotation code in `web/src/users.ts` and `SecretRotation.kt`.
 
 Phase 1 was verified on the bench device: OTA to 2.1.0-alpha.8, a 3 s touch-pad reset (device came back unenrolled on the home WiFi), re-enrollment from Android 2.0.8 (the old account's mapping was replaced atomically and `deviceOwners` updated), and `rotate_secret` acknowledged as `secret_rotated`. The 10 s full reset has not been bench-tested yet.
 
 Phase 2 was verified on the bench device with firmware 2.1.0-alpha.10 and Android 2.0.9: the app requested a key and the device issued it after reading the admin role; the key read status and the WiFi list (`200`), the same key under another uid got `401`, the shared secret got `403` on the WiFi list, and a LAN toggle recorded the caller's uid in `localToggle`. 2.1.0-alpha.9 shipped with a bug (the role arrived unquoted from FirebaseClient and failed JSON parsing, so no admin got a key); 2.1.0-alpha.10 fixed it with a regression test. Revocation of a toggle-level user has not been bench-tested yet.
+
+Phase 3 was verified on the bench device with firmware 2.1.0-alpha.16/17 and the web app: after a factory reset the device created its own account, posted a pending record while the admin's window was open, the web app verified the sticker proof, and approval brought it online under the chosen name ("Garage Door temp5"), replacing the previous account's mapping. Bugs found and fixed on the way: 2.1.0-alpha.11 to 13 took a refused (401) read as approval, because FirebaseClient reports an empty result before the error (fixed in alpha.15 with two clean probes required); admin apps overwrote the approved name with the device's old one (fixed in alpha.16 with `adoptedName`); and the web app's page was cached for an hour, so a browser kept running old code after a deploy (now `no-cache`). In 2.1.0-alpha.17 the device stream moved to `/devices/{id}`, replacing the 30 s key-request poll; cloud and LAN toggles, cooldown on rapid taps, and a restart with an old command in Firebase were re-tested.
 
 Each phase follows the usual release path: native tests, rules tests on the emulator, `scripts/verify-all.sh`, then a signed firmware release with a version bump.
 
