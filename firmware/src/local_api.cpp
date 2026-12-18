@@ -41,6 +41,9 @@ input{width:100%;box-sizing:border-box;margin-top:.2rem}
 button{cursor:pointer;margin-top:.6rem}
 .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 .pill{display:inline-block;padding:.2rem .6rem;border-radius:999px;background:#8883;font-weight:600}
+#secret{font-family:ui-monospace,Consolas,monospace;font-size:.85rem}
+.hint{font-size:.85rem;margin-top:.3rem}
+.bad{color:#d33}.ok{color:#2a2}
 pre{overflow:auto;font-size:.82rem;background:#8882;padding:.5rem;border-radius:6px}
 </style>
 </head>
@@ -57,8 +60,9 @@ pre{overflow:auto;font-size:.82rem;background:#8882;padding:.5rem;border-radius:
 <div class="card">
   <h3>Local Secret</h3>
   <label>64-char Hex Secret (stored in sessionStorage only)
-    <input id="secret" type="password" autocomplete="off" placeholder="Paste device localSecret">
+    <input id="secret" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Paste device localSecret">
   </label>
+  <div class="hint" id="secretHint"></div>
   <button id="btnSaveSecret" type="button">Use Secret</button>
 </div>
 <div class="card">
@@ -115,6 +119,7 @@ async function signedFetch(method,path,obj){
   const sig=await hmacHex(secret,method+"\n"+path+"\n"+ch.nonce+"\n"+body);
   const res=await fetch(path,{method,headers:{"Content-Type":"application/json","X-Nonce":ch.nonce,"X-Signature":sig},body:method==="GET"?undefined:body});
   const data=await res.json();
+  if(res.status===401)throw new Error("Unauthorized: the localSecret does not match this device");
   if(!res.ok)throw new Error(data.error||("HTTP "+res.status));
   return data;
 }
@@ -141,8 +146,26 @@ async function refreshAll(){
     row.append(span,del);box.append(row);
   });
 }
+// Secrets are 64 lowercase hex chars; drop whitespace/line breaks from pasting and fix case.
+function cleanSecret(v){return v.replace(/\s+/g,"").toLowerCase();}
+function checkSecret(){
+  const v=cleanSecret($("secret").value),h=$("secretHint");
+  const bad=v.replace(/[0-9a-f]/g,"");
+  if(!v){h.textContent="";h.className="hint";return false;}
+  if(bad){h.textContent="Invalid characters: "+[...new Set(bad)].join(" ")+" (only 0-9 and a-f allowed)";h.className="hint bad";return false;}
+  if(v.length!==64){h.textContent=v.length+" of 64 characters";h.className="hint bad";return false;}
+  h.textContent="64 hex characters: format OK";h.className="hint ok";return true;
+}
 $("secret").value=sessionStorage.getItem("localSecret")||"";
-$("btnSaveSecret").onclick=()=>{sessionStorage.setItem("localSecret",$("secret").value.trim());refreshAll().then(()=>log("Authenticated")).catch(e=>log(e.message));};
+$("secret").oninput=checkSecret;
+checkSecret();
+$("btnSaveSecret").onclick=()=>{
+  const v=cleanSecret($("secret").value);
+  $("secret").value=v;
+  if(!checkSecret()){log("Secret must be exactly 64 hex characters");return;}
+  sessionStorage.setItem("localSecret",v);
+  refreshAll().then(()=>log("Authenticated")).catch(e=>log(e.message));
+};
 $("btnRefresh").onclick=()=>refreshAll().then(()=>log("Refreshed")).catch(e=>log(e.message));
 $("btnToggle").onclick=()=>signedFetch("POST","/api/v1/toggle",{}).then(r=>log("Toggle: "+JSON.stringify(r))).catch(e=>log(e.message));
 $("btnAddWifi").onclick=()=>signedFetch("POST","/api/v1/wifi/networks",{ssid:$("ssid").value.trim(),password:$("pass").value,enabled:true}).then(r=>{log("Saved WiFi");$("pass").value="";return refreshAll();}).catch(e=>log(e.message));
