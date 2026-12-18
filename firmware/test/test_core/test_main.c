@@ -582,6 +582,26 @@ void test_lan_rtdb_string_values_as_firebaseclient_returns_them(void) {
     TEST_ASSERT_EQUAL_STRING("", lan_rtdb_string("\"\"", buf, sizeof(buf)));
 }
 
+void test_stream_routes_by_path(void) {
+    char uid[130];
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_ROOT, command_guard_stream_route("/", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_COMMAND, command_guard_stream_route("/command", uid, sizeof(uid)));
+    // A single field of a command must never run as a command.
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/command/action", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/commandAck", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/state", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lanKeys/abc", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_LAN_REQUESTS, command_guard_stream_route("/lanKeyRequests", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_LAN_REQUEST_ONE,
+                      command_guard_stream_route("/lanKeyRequests/0gu5RDmNS2ZLXxnnV2jVZ9b9ArC2", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL_STRING("0gu5RDmNS2ZLXxnnV2jVZ9b9ArC2", uid);
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lanKeyRequests/", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lanKeyRequests/a/b", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lanKeyRequestsX", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lanKeyRequests/abcdef", uid, 4U));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route(NULL, uid, sizeof(uid)));
+}
+
 void test_lan_adoption_proof_vector(void) {
     char proof[65];
     // Reference from Python's hmac module; web/src and Android tests use the same vector.
@@ -642,6 +662,7 @@ int main(void) {
     RUN_TEST(test_hmac_user_signature_cannot_be_replayed_as_another_uid);
     RUN_TEST(test_lan_levels_and_uid_validation);
     RUN_TEST(test_lan_rtdb_string_values_as_firebaseclient_returns_them);
+    RUN_TEST(test_stream_routes_by_path);
     RUN_TEST(test_lan_adoption_proof_vector);
     RUN_TEST(test_lan_key_table_put_find_remove_and_capacity);
     RUN_TEST(test_factory_reset_hold_durations);

@@ -49,6 +49,8 @@ public:
     void onSecretPublishFailed();
     // Called from the Firebase result callback with the outcome of a LAN key sync read.
     void onLanSyncResult(const String &tag, const String *payload);
+    // Called from the Firebase result callback for each put/patch on the /devices/<id> stream.
+    void onStreamEvent(const String &event, const String &path, const String &payload);
     // Called from the Firebase result callback for self-registration / adoption requests.
     void onAdoptionResult(const String &tag, const String *payload, const String &error);
 
@@ -105,19 +107,19 @@ private:
     uint32_t lastHeartbeatMs_ = 0;
     uint32_t bootEpochSec_ = 0;
 
-    // Per-user LAN keys: the device polls /devices/<id>/lanKeyRequests, reads each user's role and
+    // Per-user LAN keys: requests arrive on the device stream; the device reads each user's role and
     // grant from /accessControl, then mints, updates or revokes that user's key. One read at a time
     // on the REST session; every key is re-checked periodically and on a lan_recheck command.
-    enum class LanStep : uint8_t { Idle, WaitRequests, WaitRole, HaveRole, WaitGrant, HaveGrant, WaitKeys, HaveKeys };
+    enum class LanStep : uint8_t { Idle, WaitRole, HaveRole, WaitGrant, HaveGrant, WaitKeys, HaveKeys };
     static constexpr size_t LAN_QUEUE_LEN = LAN_MAX_USERS + 8U;
     LanStep lanStep_ = LanStep::Idle;
     uint32_t lanStepAtMs_ = 0;
-    uint32_t lanPollAtMs_ = 0;
     uint32_t lanRecheckAtMs_ = 0;
     bool lanRecheckRequested_ = true;  // check every stored key after boot
     String lanQueue_[LAN_QUEUE_LEN];
     bool lanQueueFromRequest_[LAN_QUEUE_LEN] = {};
     size_t lanQueueCount_ = 0;
+    uint32_t lanBackoffUntilMs_ = 0;
     String lanCurUid_;
     bool lanCurFromRequest_ = false;
     String lanCurRole_;
@@ -146,7 +148,6 @@ private:
     bool rebootRequested_ = false;
     uint32_t rebootRequestedAtMs_ = 0;
 
-    friend void cloudClientCallback(void *ctx, void *result);
 };
 
 #endif // GARAGEDOOR_CLOUD_CLIENT_H

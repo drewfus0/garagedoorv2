@@ -258,3 +258,35 @@ bool ota_is_valid_sha256_hex(const char *hex) {
     }
     return true;
 }
+
+StreamRoute command_guard_stream_route(const char *path, char *out_uid, size_t out_len) {
+    if (out_uid != NULL && out_len > 0U) {
+        out_uid[0] = '\0';
+    }
+    if (path == NULL) {
+        return STREAM_ROUTE_IGNORE;
+    }
+    if (strcmp(path, "/") == 0 || path[0] == '\0') {
+        return STREAM_ROUTE_ROOT;
+    }
+    if (strcmp(path, "/command") == 0) {
+        return STREAM_ROUTE_COMMAND;
+    }
+    static const char REQUESTS[] = "/lanKeyRequests";
+    size_t n = sizeof(REQUESTS) - 1U;
+    if (strncmp(path, REQUESTS, n) == 0) {
+        if (path[n] == '\0') {
+            return STREAM_ROUTE_LAN_REQUESTS;
+        }
+        if (path[n] == '/' && path[n + 1U] != '\0' && strchr(path + n + 1U, '/') == NULL) {
+            const char *uid = path + n + 1U;
+            size_t len = strlen(uid);
+            if (out_uid == NULL || len >= out_len) {
+                return STREAM_ROUTE_IGNORE;
+            }
+            memcpy(out_uid, uid, len + 1U);
+            return STREAM_ROUTE_LAN_REQUEST_ONE;
+        }
+    }
+    return STREAM_ROUTE_IGNORE;
+}

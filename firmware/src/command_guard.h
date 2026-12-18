@@ -54,6 +54,21 @@ bool ota_is_safe_filename(const char *name);
 // Validates a 64-character hexadecimal SHA-256 string.
 bool ota_is_valid_sha256_hex(const char *hex);
 
+// The device's SSE stream covers /devices/<id> (not just /command), so each put/patch event is routed
+// by its path relative to that node. Anything not listed is the device's own writes echoing back.
+typedef enum {
+    STREAM_ROUTE_IGNORE = 0,
+    STREAM_ROUTE_ROOT = 1,            // "/": whole subtree (on connect/reconnect) or a patch of children
+    STREAM_ROUTE_COMMAND = 2,         // "/command": a complete command object (or null)
+    STREAM_ROUTE_LAN_REQUESTS = 3,    // "/lanKeyRequests": the whole request map
+    STREAM_ROUTE_LAN_REQUEST_ONE = 4  // "/lanKeyRequests/<uid>": one request; uid copied to out_uid
+} StreamRoute;
+
+// Classifies a stream event path. A path below /command (one field) is ignored: commands are written
+// whole, and a partial command must never run. `out_uid` (out_len bytes) receives the uid for
+// STREAM_ROUTE_LAN_REQUEST_ONE, or "" otherwise.
+StreamRoute command_guard_stream_route(const char *path, char *out_uid, size_t out_len);
+
 #ifdef __cplusplus
 }
 #endif

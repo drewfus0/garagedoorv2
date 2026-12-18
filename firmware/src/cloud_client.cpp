@@ -18,9 +18,11 @@ constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L; // Nov 2023
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t REBOOT_DELAY_MS = 1500U;
 constexpr uint32_t SECRET_RETRY_BACKOFF_MS = 30000U;
-constexpr uint32_t LAN_POLL_INTERVAL_MS = 30000U;        // key requests
-constexpr uint32_t LAN_RECHECK_INTERVAL_MS = 5UL * 60UL * 1000UL;  // every stored key vs Firebase
+// Key requests arrive on the device stream; this is only the safety net behind lan_recheck commands
+// and the re-check that runs whenever the stream (re)connects.
+constexpr uint32_t LAN_RECHECK_INTERVAL_MS = 60UL * 60UL * 1000UL;  // every stored key vs Firebase
 constexpr uint32_t LAN_STEP_TIMEOUT_MS = 20000U;
+constexpr uint32_t LAN_RETRY_BACKOFF_MS = 30000U;  // after a failed check (not a poll)
 constexpr uint32_t ADOPT_POST_INTERVAL_MS = 30000U;   // pending record (fails until an invite is open)
 constexpr uint32_t ADOPT_PROBE_INTERVAL_MS = 10000U;  // "has an admin mapped me yet?"
 constexpr uint32_t SIGNUP_RETRY_MS = 60000U;
@@ -117,19 +119,11 @@ static void onFirebaseResult(AsyncResult &aResult) {
                               event.c_str(),
                               path.c_str(),
                               static_cast<unsigned long>(ESP.getFreeHeap()));
-                if (gActiveCloudClient != nullptr && path == "/" && payload != "null" && payload.length() > 2) {
-                    cloudClientCallback(gActiveCloudClient, &payload);
+                if (gActiveCloudClient != nullptr) {
+                    gActiveCloudClient->onStreamEvent(event, path, payload);
                 }
             }
         }
-    }
-}
-
-void cloudClientCallback(void *ctx, void *result) {
-    CloudClient *self = static_cast<CloudClient *>(ctx);
-    String *payload = static_cast<String *>(result);
-    if (self != nullptr && payload != nullptr) {
-        self->handleCommandJson(*payload);
     }
 }
 
@@ -317,12 +311,70 @@ void CloudClient::startCommandStream() {
         return;
     }
     impl_->streamClient.setSSEFilters("get,put,patch,keep-alive,cancel,auth_revoked");
-    String cmdPath = "/devices/" + store_->config().deviceId + "/command";
-    impl_->db.get(impl_->streamClient, cmdPath.c_str(), onFirebaseResult, true /* SSE */, "cmdStream");
+    // One stream on the whole device node: commands and LAN key requests arrive as events (no
+    // polling). The device's own writes echo back too and are ignored by path.
+    String devPath = "/devices/" + store_->config().deviceId;
+    impl_->db.get(impl_->streamClient, devPath.c_str(), onFirebaseResult, true /* SSE */, "devStream");
     streamStarted_ = true;
-    Serial.printf("[cloud] Opened command SSE stream on %s (freeHeap=%lu)\n",
-                  cmdPath.c_str(),
+    Serial.printf("[cloud] Opened device SSE stream on %s (freeHeap=%lu)\n",
+                  devPath.c_str(),
                   static_cast<unsigned long>(ESP.getFreeHeap()));
+}
+
+// Routes one stream event by its path under /devices/<id> (see command_guard_stream_route()).
+void CloudClient::onStreamEvent(const String &event, const String &path, const String &payload) {
+    char uid[LAN_UID_MAX_LEN + 2U];
+    StreamRoute route = command_guard_stream_route(path.c_str(), uid, sizeof(uid));
+    if (route == STREAM_ROUTE_IGNORE || payload.length() == 0 || payload == "null") {
+        return;
+    }
+    if (route == STREAM_ROUTE_LAN_REQUEST_ONE) {
+        enqueueLanUid(String(uid), true);
+        return;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, payload)) {
+        return;
+    }
+    if (route == STREAM_ROUTE_ROOT) {
+        if (!doc.is<JsonObject>()) {
+            return;
+        }
+        if (event == "put") {
+            // The whole node, sent on every (re)connect: re-check every stored key once, since
+            // revocations may have happened while the stream was down.
+            lanRecheckRequested_ = true;
+        }
+        // A put carries whole children; a patch may carry deeper keys such as "lanKeyRequests/<uid>".
+        for (JsonPair kv : doc.as<JsonObject>()) {
+            String childPath = String("/") + kv.key().c_str();
+            char childUid[LAN_UID_MAX_LEN + 2U];
+            StreamRoute child = command_guard_stream_route(childPath.c_str(), childUid, sizeof(childUid));
+            JsonVariantConst value = kv.value();
+            if (value.isNull()) {
+                continue;
+            }
+            if (child == STREAM_ROUTE_COMMAND && value.is<JsonObjectConst>()) {
+                String json;
+                serializeJson(value, json);
+                handleCommandJson(json);
+            } else if (child == STREAM_ROUTE_LAN_REQUESTS && value.is<JsonObjectConst>()) {
+                for (JsonPairConst req : value.as<JsonObjectConst>()) {
+                    enqueueLanUid(String(req.key().c_str()), true);
+                }
+            } else if (child == STREAM_ROUTE_LAN_REQUEST_ONE) {
+                enqueueLanUid(String(childUid), true);
+            }
+        }
+        return;
+    }
+    if (route == STREAM_ROUTE_COMMAND && doc.is<JsonObject>()) {
+        handleCommandJson(payload);
+    } else if (route == STREAM_ROUTE_LAN_REQUESTS && doc.is<JsonObject>()) {
+        for (JsonPair req : doc.as<JsonObject>()) {
+            enqueueLanUid(String(req.key().c_str()), true);
+        }
+    }
 }
 
 void CloudClient::publishInitialNodes() {
@@ -693,21 +745,18 @@ bool CloudClient::enqueueLanUid(const String &uid, bool fromRequest) {
 void CloudClient::onLanSyncResult(const String &tag, const String *payload) {
     if (payload == nullptr) {
         // A failed read keeps whatever the device has: a transient error must not lock users out.
-        // A request stays in RTDB and is picked up by the next poll.
-        Serial.printf("[lan] %s failed; will retry later\n", tag.c_str());
+        // The stream won't resend the request, so the check goes back in the queue after a pause.
+        Serial.printf("[lan] %s failed; retrying in 30 s\n", tag.c_str());
+        if (lanStep_ == LanStep::WaitRole || lanStep_ == LanStep::WaitGrant) {
+            enqueueLanUid(lanCurUid_, lanCurFromRequest_);
+        }
+        lanBackoffUntilMs_ = millis() + LAN_RETRY_BACKOFF_MS;
         lanStep_ = LanStep::Idle;
         return;
     }
     JsonDocument doc;
     bool parsed = !deserializeJson(doc, *payload);
-    if (tag == "lanGetRequests" && lanStep_ == LanStep::WaitRequests) {
-        if (parsed && doc.is<JsonObject>()) {
-            for (JsonPair kv : doc.as<JsonObject>()) {
-                enqueueLanUid(String(kv.key().c_str()), true);
-            }
-        }
-        lanStep_ = LanStep::Idle;
-    } else if (tag == "lanGetKeys" && lanStep_ == LanStep::WaitKeys) {
+    if (tag == "lanGetKeys" && lanStep_ == LanStep::WaitKeys) {
         lanStaleCount_ = 0;
         if (parsed && doc.is<JsonObject>()) {
             const LanKeyTable &keys = store_->lanKeys();
@@ -749,8 +798,9 @@ void CloudClient::applyLanDecision() {
                 Serial.printf("[lan] Revoked LAN key of %s\n", lanCurUid_.c_str());
                 impl_->db.remove(impl_->restClient, keyPath.c_str(), onFirebaseResult, "lanDelKey");
             } else {
-                Serial.println(F("[lan] Could not save the revocation; retrying on the next check"));
-                lanRecheckRequested_ = true;
+                Serial.println(F("[lan] Could not save the revocation; retrying in 30 s"));
+                enqueueLanUid(lanCurUid_, lanCurFromRequest_);
+                lanBackoffUntilMs_ = millis() + LAN_RETRY_BACKOFF_MS;
                 return;
             }
         }
@@ -763,7 +813,9 @@ void CloudClient::applyLanDecision() {
         }
         bool changed = index < 0 || keys.entries[index].level != static_cast<uint8_t>(level);
         if (changed && !store_->putLanKey(lanCurUid_.c_str(), level, key.c_str())) {
-            Serial.println(F("[lan] Could not save a LAN key; the request stays queued in RTDB"));
+            Serial.println(F("[lan] Could not save a LAN key; retrying in 30 s"));
+            enqueueLanUid(lanCurUid_, lanCurFromRequest_);
+            lanBackoffUntilMs_ = millis() + LAN_RETRY_BACKOFF_MS;
             return;
         }
         if (changed) {
@@ -782,10 +834,14 @@ void CloudClient::applyLanDecision() {
 }
 
 void CloudClient::serviceLanSync(uint32_t nowMs) {
-    if (lanStep_ == LanStep::WaitRequests || lanStep_ == LanStep::WaitRole || lanStep_ == LanStep::WaitGrant ||
+    if (lanStep_ == LanStep::WaitRole || lanStep_ == LanStep::WaitGrant ||
         lanStep_ == LanStep::WaitKeys) {
         if ((uint32_t)(nowMs - lanStepAtMs_) >= LAN_STEP_TIMEOUT_MS) {
-            Serial.println(F("[lan] Read timed out; will retry later"));
+            Serial.println(F("[lan] Read timed out; retrying in 30 s"));
+            if (lanStep_ == LanStep::WaitRole || lanStep_ == LanStep::WaitGrant) {
+                enqueueLanUid(lanCurUid_, lanCurFromRequest_);
+            }
+            lanBackoffUntilMs_ = nowMs + LAN_RETRY_BACKOFF_MS;
             lanStep_ = LanStep::Idle;
         }
         return;
@@ -841,7 +897,7 @@ void CloudClient::serviceLanSync(uint32_t nowMs) {
             }
         }
     }
-    if (lanQueueCount_ > 0) {
+    if (lanQueueCount_ > 0 && (int32_t)(nowMs - lanBackoffUntilMs_) >= 0) {
         lanCurUid_ = lanQueue_[0];
         lanCurFromRequest_ = lanQueueFromRequest_[0];
         for (size_t i = 1; i < lanQueueCount_; ++i) {
@@ -857,13 +913,6 @@ void CloudClient::serviceLanSync(uint32_t nowMs) {
         lanStep_ = LanStep::WaitRole;
         lanStepAtMs_ = nowMs;
         return;
-    }
-    if ((uint32_t)(nowMs - lanPollAtMs_) >= LAN_POLL_INTERVAL_MS) {
-        lanPollAtMs_ = nowMs;
-        String path = "/devices/" + deviceId + "/lanKeyRequests";
-        impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "lanGetRequests");
-        lanStep_ = LanStep::WaitRequests;
-        lanStepAtMs_ = nowMs;
     }
 }
 
