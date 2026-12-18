@@ -20,6 +20,12 @@ struct FirebaseConfig {
     String databaseUrl;
     String email;
     String password;
+    // Self-registration (design phase 3): `registered` = the email/password account exists in
+    // Firebase Auth; `adopted` = an admin mapped it to this device. A login handed over by the app's
+    // enrollment flow counts as both. Configs written before these flags existed are migrated:
+    // a complete login means adopted.
+    bool registered = false;
+    bool adopted = false;
 };
 
 struct DeviceConfig {
@@ -50,8 +56,14 @@ public:
     // config file; the next boot starts from defaults. Either way the caller reboots right after.
     // Note: on boot, empty values are refilled from the BOOTSTRAP_* values in secrets.h (bench builds).
     bool factoryReset(bool keepWifi);
-    // True once the device has a complete Firebase login (the enrollment step has run).
+    // True once the device has a complete Firebase login and an admin adopted it.
     bool isEnrolled() const;
+    // Self-registration steps; each saves before returning true (and rolls back otherwise).
+    bool startSelfRegistration(const String &email, const String &password);
+    bool markRegistered();
+    bool markAdopted(const String &name);
+    // Drops a self-registered login that was never adopted (e.g. sign-up failed for good).
+    bool abandonSelfRegistration();
 
     // Per-user LAN keys (/lan_keys.json). Every change is saved before it returns true; on a failed
     // save the table in memory is restored, so a key never works unless it is on flash.

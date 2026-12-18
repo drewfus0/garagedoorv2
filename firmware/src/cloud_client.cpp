@@ -21,6 +21,9 @@ constexpr uint32_t SECRET_RETRY_BACKOFF_MS = 30000U;
 constexpr uint32_t LAN_POLL_INTERVAL_MS = 30000U;        // key requests
 constexpr uint32_t LAN_RECHECK_INTERVAL_MS = 5UL * 60UL * 1000UL;  // every stored key vs Firebase
 constexpr uint32_t LAN_STEP_TIMEOUT_MS = 20000U;
+constexpr uint32_t ADOPT_POST_INTERVAL_MS = 30000U;   // pending record (fails until an invite is open)
+constexpr uint32_t ADOPT_PROBE_INTERVAL_MS = 10000U;  // "has an admin mapped me yet?"
+constexpr uint32_t SIGNUP_RETRY_MS = 60000U;
 // Bounds a stalled TLS handshake (the ESP32 default is 120 s, which would freeze loop()).
 constexpr int TLS_HANDSHAKE_TIMEOUT_SEC = 15;
 
@@ -33,6 +36,7 @@ struct CloudClient::Impl {
     AsyncClientClass restClient;
     AsyncClientClass streamClient;
     UserAuth *userAuth = nullptr;
+    UserAccount *userAccount = nullptr;
     FirebaseApp app;
     RealtimeDatabase db;
 
@@ -43,6 +47,8 @@ struct CloudClient::Impl {
     ~Impl() {
         delete userAuth;
         userAuth = nullptr;
+        delete userAccount;
+        userAccount = nullptr;
     }
 };
 
@@ -67,12 +73,21 @@ static void onFirebaseResult(AsyncResult &aResult) {
         if (gActiveCloudClient != nullptr && aResult.uid().startsWith("lanGet")) {
             gActiveCloudClient->onLanSyncResult(aResult.uid(), nullptr);
         }
+        if (gActiveCloudClient != nullptr &&
+            (aResult.uid().startsWith("adopt") || aResult.uid() == "signupTask")) {
+            gActiveCloudClient->onAdoptionResult(aResult.uid(), nullptr, aResult.error().message());
+        }
     }
     if (aResult.available()) {
         RealtimeDatabaseResult &rtdb = aResult.to<RealtimeDatabaseResult>();
         if (!rtdb.isStream() && gActiveCloudClient != nullptr && aResult.uid().startsWith("lanGet")) {
             String payload = rtdb.to<String>();
             gActiveCloudClient->onLanSyncResult(aResult.uid(), &payload);
+            return;
+        }
+        if (!rtdb.isStream() && gActiveCloudClient != nullptr && aResult.uid().startsWith("adopt")) {
+            String payload = rtdb.to<String>();
+            gActiveCloudClient->onAdoptionResult(aResult.uid(), &payload, String());
             return;
         }
         if (rtdb.isStream()) {
@@ -155,6 +170,11 @@ uint64_t CloudClient::currentEpochMs() const {
 
 void CloudClient::stop() {
     resetLanSync();
+    signupInFlight_ = false;
+    adoptBusy_ = false;
+    adoptApproved_ = false;
+    adoptNameDone_ = false;
+    adoptPostAtMs_ = 0;
     stopped_ = true;
     ready_ = false;
     started_ = false;
@@ -238,17 +258,25 @@ void CloudClient::startFirebase() {
     impl_->streamSsl.setCACert(caBundlePem_);
     impl_->streamSsl.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_SEC);
 
-    impl_->userAuth = new UserAuth(
-        fb.apiKey.c_str(),
-        fb.email.c_str(),
-        fb.password.c_str(),
-        3000 /* refresh token before 3600s expiry */);
-
     Serial.printf("[cloud] Starting FirebaseClient for device '%s' (freeHeap=%lu)\n",
                   deviceId.c_str(),
                   static_cast<unsigned long>(ESP.getFreeHeap()));
 
-    initializeApp(impl_->restClient, impl_->app, getAuth(*impl_->userAuth), onFirebaseResult, "authTask");
+    if (!fb.registered) {
+        // Self-registration: create this email/password account. A successful sign-up also signs in.
+        impl_->userAccount = new UserAccount(fb.apiKey.c_str());
+        impl_->userAccount->email(fb.email.c_str()).password(fb.password.c_str());
+        signupInFlight_ = true;
+        Serial.println(F("[adopt] Creating this device's Firebase account"));
+        signup(impl_->restClient, impl_->app, getAuth(*impl_->userAccount), onFirebaseResult, "signupTask");
+    } else {
+        impl_->userAuth = new UserAuth(
+            fb.apiKey.c_str(),
+            fb.email.c_str(),
+            fb.password.c_str(),
+            3000 /* refresh token before 3600s expiry */);
+        initializeApp(impl_->restClient, impl_->app, getAuth(*impl_->userAuth), onFirebaseResult, "authTask");
+    }
     impl_->app.getApp<RealtimeDatabase>(impl_->db);
     impl_->db.url(fb.databaseUrl.c_str());
 
@@ -544,8 +572,18 @@ void CloudClient::loop() {
         Serial.printf("[time] NTP synced: epoch=%u\n", bootEpochSec_);
     }
 
+    if (restartRequested_) {
+        restartRequested_ = false;
+        stop();
+        resume();
+        return;
+    }
+
     if (!started_) {
-        if (!hasCredentials()) {
+        if ((int32_t)(millis() - signupRetryAtMs_) < 0) {
+            return;
+        }
+        if (!hasCredentials() && !prepareSelfRegistration()) {
             return;
         }
         startFirebase();
@@ -557,6 +595,20 @@ void CloudClient::loop() {
 
     // Re-check immediately in case an SSE command just energized the relay inside app.loop().
     if (!ready_ || (relay_ != nullptr && relay_controller_is_energized(relay_))) {
+        return;
+    }
+
+    if (signupInFlight_) {
+        // Sign-up succeeded (the app is ready): remember that the account exists.
+        signupInFlight_ = false;
+        if (store_->markRegistered()) {
+            Serial.printf("[adopt] Registered as %s; waiting for an admin to adopt %s\n",
+                          impl_->app.getUid().c_str(), store_->config().deviceId.c_str());
+        }
+    }
+
+    if (!store_->config().firebase.adopted) {
+        serviceAdoption(millis());
         return;
     }
 
@@ -756,5 +808,135 @@ void CloudClient::serviceLanSync(uint32_t nowMs) {
         impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "lanGetRequests");
         lanStep_ = LanStep::WaitRequests;
         lanStepAtMs_ = nowMs;
+    }
+}
+
+// ---- Self-registration and adoption -------------------------------------------------------------
+
+// Creates a login for an unenrolled device that has the project's API key and database URL (from
+// secrets.h). Only when it is on the home WiFi, so the account is made once it can be used.
+bool CloudClient::prepareSelfRegistration() {
+    const DeviceConfig &cfg = store_->config();
+    if (cfg.firebase.apiKey.isEmpty() || cfg.firebase.databaseUrl.isEmpty() || !wifi_->isStaConnected()) {
+        return false;
+    }
+    if (!cfg.firebase.email.isEmpty() && !cfg.firebase.password.isEmpty()) {
+        return true;
+    }
+    // Same shape as the Android enrollment flow's logins; the domain is never mailed.
+    uint8_t raw[24];
+    ConfigStore::fillRandomBytes(raw, sizeof(raw));
+    static const char ALPHABET[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    String password;
+    for (size_t i = 0; i < 24; ++i) {
+        password += ALPHABET[raw[i] % (sizeof(ALPHABET) - 1)];
+    }
+    ConfigStore::fillRandomBytes(raw, 3);
+    char suffix[7];
+    snprintf(suffix, sizeof(suffix), "%02x%02x%02x", raw[0], raw[1], raw[2]);
+    memset(raw, 0, sizeof(raw));
+
+    String host = cfg.firebase.databaseUrl;
+    host.replace("https://", "");
+    int dash = host.indexOf("-default-rtdb");
+    String project = dash > 0 ? host.substring(0, dash) : String("garagedoor");
+    String email = "garage-" + cfg.deviceId + "-" + suffix + "@devices." + project + ".firebaseapp.com";
+    if (!store_->startSelfRegistration(email, password)) {
+        Serial.println(F("[adopt] Could not save a new login; retrying later"));
+        signupRetryAtMs_ = millis() + SIGNUP_RETRY_MS;
+        return false;
+    }
+    Serial.printf("[adopt] New device login %s (not adopted yet)\n", email.c_str());
+    return true;
+}
+
+void CloudClient::onAdoptionResult(const String &tag, const String *payload, const String &error) {
+    if (tag == "signupTask") {
+        if (payload != nullptr || error.length() == 0) {
+            return;  // success is picked up in loop() once the app is ready
+        }
+        signupInFlight_ = false;
+        if (error.indexOf("EMAIL_EXISTS") >= 0) {
+            // A previous attempt created it (e.g. power cut before the flag was saved): sign in instead.
+            store_->markRegistered();
+            Serial.println(F("[adopt] Account already exists; signing in"));
+        } else {
+            Serial.printf("[adopt] Sign-up failed (%s); retrying in 60 s\n", error.c_str());
+            signupRetryAtMs_ = millis() + SIGNUP_RETRY_MS;
+        }
+        restartRequested_ = true;
+        return;
+    }
+    adoptBusy_ = false;
+    if (tag == "adoptPost") {
+        if (payload != nullptr) {
+            Serial.println(F("[adopt] Posted the pending adoption record"));
+        }
+        // Failure is normal until an admin opens an invite (or once the record already exists).
+    } else if (tag == "adoptProbe") {
+        if (payload != nullptr) {
+            adoptApproved_ = true;  // our own subtree is readable: the admin mapped this account
+            Serial.println(F("[adopt] Adopted by an admin"));
+        }
+    } else if (tag == "adoptName") {
+        char value[65];
+        const char *name = payload != nullptr ? lan_rtdb_string(payload->c_str(), value, sizeof(value)) : nullptr;
+        adoptName_ = name != nullptr ? String(name) : String();
+        adoptNameDone_ = true;
+    }
+}
+
+void CloudClient::serviceAdoption(uint32_t nowMs) {
+    if (adoptBusy_ && (uint32_t)(nowMs - adoptBusyAtMs_) >= LAN_STEP_TIMEOUT_MS) {
+        adoptBusy_ = false;  // a reply that never came must not stall adoption
+    }
+    if (adoptBusy_ || impl_->restClient.taskCount() != 0) {
+        return;
+    }
+    adoptBusyAtMs_ = nowMs;
+    const DeviceConfig &cfg = store_->config();
+    const String deviceId = cfg.deviceId;
+
+    if (adoptApproved_) {
+        if (!adoptNameDone_) {
+            String path = "/deviceDirectory/" + deviceId + "/name";
+            adoptBusy_ = true;
+            impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "adoptName");
+            return;
+        }
+        if (store_->markAdopted(adoptName_)) {
+            Serial.printf("[adopt] Adoption saved (name '%s'); starting normal cloud sync\n", cfg.name.c_str());
+            adoptApproved_ = false;
+            adoptNameDone_ = false;
+            metaDirty_ = true;
+            restartRequested_ = true;
+        }
+        return;
+    }
+
+    if ((uint32_t)(nowMs - adoptProbeAtMs_) >= ADOPT_PROBE_INTERVAL_MS) {
+        adoptProbeAtMs_ = nowMs;
+        String path = "/devices/" + deviceId + "/meta";
+        adoptBusy_ = true;
+        impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "adoptProbe");
+        return;
+    }
+
+    if (adoptPostAtMs_ == 0U || (uint32_t)(nowMs - adoptPostAtMs_) >= ADOPT_POST_INTERVAL_MS) {
+        adoptPostAtMs_ = nowMs == 0U ? 1U : nowMs;
+        String uid = impl_->app.getUid();
+        char proof[65];
+        lan_adoption_proof(cfg.apPassword.c_str(), deviceId.c_str(), uid.c_str(), proof);
+        JsonDocument doc;
+        doc["uid"] = uid;
+        doc["proof"] = proof;
+        doc["createdAtMs"][".sv"] = "timestamp";
+        doc["ip"] = wifi_->currentIp();
+        doc["firmwareVersion"] = FIRMWARE_VERSION;
+        String json;
+        serializeJson(doc, json);
+        String path = "/pendingAdoptions/" + deviceId;
+        adoptBusy_ = true;
+        impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "adoptPost");
     }
 }

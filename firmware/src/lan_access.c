@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "hmac_auth.h"
+
 static bool str_eq(const char *a, const char *b) {
     return a != NULL && b != NULL && strcmp(a, b) == 0;
 }
@@ -40,6 +42,24 @@ const char *lan_rtdb_string(const char *payload, char *out, size_t out_len) {
     memcpy(out, payload, len);
     out[len] = '\0';
     return out;
+}
+
+void lan_adoption_proof(const char *ap_password, const char *device_id, const char *uid, char out_hex[65]) {
+    char msg[8U + 16U + LAN_UID_MAX_LEN + 2U];
+    size_t n = 0U;
+    const char *parts[] = {"adopt\n", device_id != NULL ? device_id : "", "\n", uid != NULL ? uid : ""};
+    for (size_t p = 0U; p < sizeof(parts) / sizeof(parts[0]); ++p) {
+        size_t len = strlen(parts[p]);
+        if (n + len >= sizeof(msg)) {
+            len = sizeof(msg) - 1U - n;
+        }
+        memcpy(msg + n, parts[p], len);
+        n += len;
+    }
+    uint8_t mac[HMAC_SHA256_BYTES];
+    const char *key = ap_password != NULL ? ap_password : "";
+    hmac_sha256_raw((const uint8_t *)key, strlen(key), (const uint8_t *)msg, n, mac);
+    hmac_bytes_to_hex(mac, HMAC_SHA256_BYTES, out_hex);
 }
 
 const char *lan_level_str(LanLevel level) {

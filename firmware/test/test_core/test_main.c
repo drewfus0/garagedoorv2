@@ -582,6 +582,16 @@ void test_lan_rtdb_string_values_as_firebaseclient_returns_them(void) {
     TEST_ASSERT_EQUAL_STRING("", lan_rtdb_string("\"\"", buf, sizeof(buf)));
 }
 
+void test_lan_adoption_proof_vector(void) {
+    char proof[65];
+    // Reference from Python's hmac module; web/src and Android tests use the same vector.
+    lan_adoption_proof("0123456789abcdef", "9cba9d", "TJ6AhpeuHIZFVGP9gm7bWhzxiB03", proof);
+    TEST_ASSERT_EQUAL_STRING("044819a0229f6484d0b17c70a0378e65e71ea913e05313ce0cb9c79366f26190", proof);
+    char other[65];
+    lan_adoption_proof("0123456789abcdef", "9cba9d", "someone-else", other);
+    TEST_ASSERT_FALSE(strcmp(proof, other) == 0);
+}
+
 void test_lan_key_table_put_find_remove_and_capacity(void) {
     static LanKeyTable table;
     const char *key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -632,6 +642,7 @@ int main(void) {
     RUN_TEST(test_hmac_user_signature_cannot_be_replayed_as_another_uid);
     RUN_TEST(test_lan_levels_and_uid_validation);
     RUN_TEST(test_lan_rtdb_string_values_as_firebaseclient_returns_them);
+    RUN_TEST(test_lan_adoption_proof_vector);
     RUN_TEST(test_lan_key_table_put_find_remove_and_capacity);
     RUN_TEST(test_factory_reset_hold_durations);
     RUN_TEST(test_factory_reset_stage_feedback_and_dropouts);

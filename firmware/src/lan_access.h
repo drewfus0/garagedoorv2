@@ -34,6 +34,11 @@ LanLevel lan_level_from_firebase(const char *role, const char *grant);
 // Copies into `out` (out_len bytes, truncating).
 const char *lan_rtdb_string(const char *payload, char *out, size_t out_len);
 
+// Adoption proof (design phase 3): lowercase hex HMAC-SHA256 keyed with the setup WiFi password from
+// the sticker over "adopt\n" + deviceId + "\n" + uid. The admin's app recomputes it from the sticker
+// to confirm a pending record came from the real device. `out_hex` needs 65 bytes.
+void lan_adoption_proof(const char *ap_password, const char *device_id, const char *uid, char out_hex[65]);
+
 // Wire names used in /lan_keys.json: "toggle", "ota_reboot", "manage_users", "admin" ("none" for 0).
 const char *lan_level_str(LanLevel level);
 LanLevel lan_level_parse(const char *wire);

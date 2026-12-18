@@ -230,6 +230,13 @@ void ConfigStore::applyDefaultsAndBootstrap() {
         config_.firebase.password = BOOTSTRAP_FIREBASE_PASSWORD;
         changed = true;
     }
+    // A bench login from secrets.h was provisioned by hand, so it counts as adopted.
+    if (strlen(BOOTSTRAP_FIREBASE_EMAIL) > 0 && config_.firebase.email == BOOTSTRAP_FIREBASE_EMAIL &&
+        !config_.firebase.adopted) {
+        config_.firebase.registered = true;
+        config_.firebase.adopted = true;
+        changed = true;
+    }
 
     if (changed && mounted_) {
         save();
@@ -281,6 +288,9 @@ bool ConfigStore::parseConfigFile(const char *path, DeviceConfig &out) {
         out.firebase.databaseUrl = fb["databaseUrl"] | "";
         out.firebase.email = fb["email"] | "";
         out.firebase.password = fb["password"] | "";
+        bool hasLogin = !out.firebase.email.isEmpty() && !out.firebase.password.isEmpty();
+        out.firebase.adopted = fb["adopted"] | hasLogin;
+        out.firebase.registered = fb["registered"] | out.firebase.adopted;
     }
     return true;
 }
@@ -371,6 +381,8 @@ bool ConfigStore::save() {
     fb["databaseUrl"] = config_.firebase.databaseUrl;
     fb["email"] = config_.firebase.email;
     fb["password"] = config_.firebase.password;
+    fb["registered"] = config_.firebase.registered;
+    fb["adopted"] = config_.firebase.adopted;
 
     File tmp = LittleFS.open(CONFIG_TMP_PATH, "w");
     if (!tmp) {
@@ -430,7 +442,42 @@ bool ConfigStore::rotateLocalSecret() {
 
 bool ConfigStore::isEnrolled() const {
     const FirebaseConfig &fb = config_.firebase;
-    return !fb.apiKey.isEmpty() && !fb.databaseUrl.isEmpty() && !fb.email.isEmpty() && !fb.password.isEmpty();
+    return fb.adopted && !fb.apiKey.isEmpty() && !fb.databaseUrl.isEmpty() && !fb.email.isEmpty() &&
+           !fb.password.isEmpty();
+}
+
+bool ConfigStore::startSelfRegistration(const String &email, const String &password) {
+    DeviceConfig before = config_;
+    config_.firebase.email = email;
+    config_.firebase.password = password;
+    config_.firebase.registered = false;
+    config_.firebase.adopted = false;
+    return saveOrRollback(before);
+}
+
+bool ConfigStore::markRegistered() {
+    DeviceConfig before = config_;
+    config_.firebase.registered = true;
+    return saveOrRollback(before);
+}
+
+bool ConfigStore::markAdopted(const String &name) {
+    DeviceConfig before = config_;
+    config_.firebase.registered = true;
+    config_.firebase.adopted = true;
+    if (name.length() > 0 && name.length() <= 64) {
+        config_.name = name;
+    }
+    return saveOrRollback(before);
+}
+
+bool ConfigStore::abandonSelfRegistration() {
+    DeviceConfig before = config_;
+    config_.firebase.email = String();
+    config_.firebase.password = String();
+    config_.firebase.registered = false;
+    config_.firebase.adopted = false;
+    return saveOrRollback(before);
 }
 
 bool ConfigStore::factoryReset(bool keepWifi) {

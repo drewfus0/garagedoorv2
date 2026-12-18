@@ -636,6 +636,11 @@ void LocalApi::handleDeviceUpdate() {
     credsChanged |= applyString("firebaseDbUrl", cfg.firebase.databaseUrl);
     credsChanged |= applyString("firebaseEmail", cfg.firebase.email);
     credsChanged |= applyString("firebasePassword", cfg.firebase.password);
+    if (credsChanged && !cfg.firebase.email.isEmpty() && !cfg.firebase.password.isEmpty()) {
+        // A login handed over by the app's enrollment flow: the admin already created and mapped it.
+        cfg.firebase.registered = true;
+        cfg.firebase.adopted = true;
+    }
     if (!doc["sensorInverted"].isNull()) {
         cfg.sensorInverted = doc["sensorInverted"].as<bool>();
     }

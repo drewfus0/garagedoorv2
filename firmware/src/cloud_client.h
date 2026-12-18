@@ -49,6 +49,8 @@ public:
     void onSecretPublishFailed();
     // Called from the Firebase result callback with the outcome of a LAN key sync read.
     void onLanSyncResult(const String &tag, const String *payload);
+    // Called from the Firebase result callback for self-registration / adoption requests.
+    void onAdoptionResult(const String &tag, const String *payload, const String &error);
 
 private:
     bool hasCredentials() const;
@@ -64,6 +66,8 @@ private:
     void publishLocalToggle();
     void handleCommandJson(const String &payload);
     void resetLanSync();
+    bool prepareSelfRegistration();
+    void serviceAdoption(uint32_t nowMs);
     void serviceLanSync(uint32_t nowMs);
     bool enqueueLanUid(const String &uid, bool fromRequest);
     void applyLanDecision();
@@ -118,6 +122,20 @@ private:
     bool lanCurFromRequest_ = false;
     String lanCurRole_;
     String lanCurGrant_;
+
+    // Self-registration and adoption (design phase 3). Until an admin adopts the device it only
+    // posts /pendingAdoptions/<id> (while an invite is open) and checks whether it can read its own
+    // /devices/<id>/meta yet, which is the sign that the mapping exists.
+    bool signupInFlight_ = false;
+    uint32_t signupRetryAtMs_ = 0;
+    uint32_t adoptPostAtMs_ = 0;
+    uint32_t adoptProbeAtMs_ = 0;
+    bool adoptBusy_ = false;
+    uint32_t adoptBusyAtMs_ = 0;
+    bool adoptApproved_ = false;
+    String adoptName_;
+    bool adoptNameDone_ = false;
+    bool restartRequested_ = false;
 
     bool otaRequested_ = false;
     bool rebootRequested_ = false;
