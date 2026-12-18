@@ -50,8 +50,8 @@ android {
         applicationId = "com.garagedoor.v2"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.0.6"
+        versionCode = 8
+        versionName = "2.0.7"
 
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${updateManifestUrl.get()}\"")
         buildConfigField("String", "OTA_BASE_URL", "\"${otaBaseUrl.get()}\"")
