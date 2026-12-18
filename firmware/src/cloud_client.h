@@ -6,6 +6,7 @@
 
 #include "config_store.h"
 #include "door_sensor.h"
+#include "lan_access.h"
 #include "relay_controller.h"
 #include "wifi_service.h"
 
@@ -33,7 +34,8 @@ public:
     void onMetaChanged();
     void onCredentialsChanged();
     // Queues the latest LAN toggle for /devices/<id>/localToggle (a newer one replaces a queued one).
-    void onLocalToggle(const String &from, bool executed);
+    // `uid` is the per-user LAN key's owner, or empty for the shared localSecret.
+    void onLocalToggle(const String &from, const String &uid, bool executed);
 
     bool isConnected() const { return ready_ && !stopped_; }
     bool isTimeSynced() const;
@@ -45,6 +47,8 @@ public:
 
     // Called from the Firebase result callback when the localSecret upload fails; schedules a retry.
     void onSecretPublishFailed();
+    // Called from the Firebase result callback with the outcome of a LAN key sync read.
+    void onLanSyncResult(const String &tag, const String *payload);
 
 private:
     bool hasCredentials() const;
@@ -59,6 +63,10 @@ private:
     void publishCommandAck(const String &cmdId, const char *status);
     void publishLocalToggle();
     void handleCommandJson(const String &payload);
+    void resetLanSync();
+    void serviceLanSync(uint32_t nowMs);
+    bool enqueueLanUid(const String &uid, bool fromRequest);
+    void applyLanDecision();
 
     struct Impl;
     Impl *impl_ = nullptr;
@@ -88,9 +96,28 @@ private:
     bool localTogglePending_ = false;
     bool localToggleExecuted_ = false;
     String localToggleFrom_;
+    String localToggleUid_;
     uint32_t localToggleAtSec_ = 0;
     uint32_t lastHeartbeatMs_ = 0;
     uint32_t bootEpochSec_ = 0;
+
+    // Per-user LAN keys: the device polls /devices/<id>/lanKeyRequests, reads each user's role and
+    // grant from /accessControl, then mints, updates or revokes that user's key. One read at a time
+    // on the REST session; every key is re-checked periodically and on a lan_recheck command.
+    enum class LanStep : uint8_t { Idle, WaitRequests, WaitRole, HaveRole, WaitGrant, HaveGrant };
+    static constexpr size_t LAN_QUEUE_LEN = LAN_MAX_USERS + 8U;
+    LanStep lanStep_ = LanStep::Idle;
+    uint32_t lanStepAtMs_ = 0;
+    uint32_t lanPollAtMs_ = 0;
+    uint32_t lanRecheckAtMs_ = 0;
+    bool lanRecheckRequested_ = true;  // check every stored key after boot
+    String lanQueue_[LAN_QUEUE_LEN];
+    bool lanQueueFromRequest_[LAN_QUEUE_LEN] = {};
+    size_t lanQueueCount_ = 0;
+    String lanCurUid_;
+    bool lanCurFromRequest_ = false;
+    String lanCurRole_;
+    String lanCurGrant_;
 
     bool otaRequested_ = false;
     bool rebootRequested_ = false;

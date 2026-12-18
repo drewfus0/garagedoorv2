@@ -220,9 +220,10 @@ void loop() {
     }
     {
         String from;
+        String uid;
         bool executed = false;
-        if (gLocalApi.consumeLocalToggle(from, executed)) {
-            gCloud.onLocalToggle(from, executed);
+        if (gLocalApi.consumeLocalToggle(from, uid, executed)) {
+            gCloud.onLocalToggle(from, uid, executed);
         }
     }
 

@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
@@ -5,6 +6,7 @@
 #include "door_sensor.h"
 #include "factory_reset.h"
 #include "hmac_auth.h"
+#include "lan_access.h"
 #include "relay_controller.h"
 
 #define CLIENT_A 0x0A000002U // 10.0.0.2
@@ -310,6 +312,13 @@ static void test_command_guard_parses_rotate_secret(void) {
         command_guard_evaluate("cmd-previous-0001", "cmd-rotate-00001", "rotate_secret",
                                now_ms - 1000ULL, now_ms, COMMAND_MAX_AGE_MS, &action));
     TEST_ASSERT_EQUAL_INT(CMD_ACTION_ROTATE_SECRET, action);
+
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_LAN_RECHECK, command_guard_parse_action("lan_recheck"));
+    TEST_ASSERT_EQUAL_INT(
+        CMD_DECISION_ACCEPT,
+        command_guard_evaluate("cmd-rotate-00001", "cmd-recheck-0001", "lan_recheck",
+                               now_ms - 1000ULL, now_ms, COMMAND_MAX_AGE_MS, &action));
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_LAN_RECHECK, action);
 }
 
 static void test_command_guard_accepts_fresh_and_rejects_replay_and_stale(void) {
@@ -487,6 +496,108 @@ void test_reset_pad_threshold_and_baseline_drift(void) {
     TEST_ASSERT_TRUE(reset_pad_update(&pad, 50U));
 }
 
+void test_hmac_user_signature_format_vectors(void) {
+    const char *secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char *nonce = "00112233445566778899aabbccddeeff";
+    char sig[HMAC_SHA256_HEX_LEN + 1U];
+    // v2: METHOD\nPATH\nNONCE\nUID\nBODY (reference values from Python's hmac module).
+    hmac_compute_user_request_signature(secret, "POST", "/api/v1/toggle", nonce, "userA", "{}", 2U, sig);
+    TEST_ASSERT_EQUAL_STRING("80c69b0c545e0d24365f0f376952de8beb649446d3dd02c9f1acf63c5b899f77", sig);
+    // NULL uid keeps the v1 format.
+    hmac_compute_user_request_signature(secret, "POST", "/api/v1/toggle", nonce, NULL, "{}", 2U, sig);
+    TEST_ASSERT_EQUAL_STRING("b239320e3c12b6b2178495afc18b89cdb54b674020116f4088f5df1de8faba51", sig);
+    hmac_compute_request_signature(secret, "POST", "/api/v1/toggle", nonce, "{}", 2U, sig);
+    TEST_ASSERT_EQUAL_STRING("b239320e3c12b6b2178495afc18b89cdb54b674020116f4088f5df1de8faba51", sig);
+}
+
+void test_hmac_user_signature_cannot_be_replayed_as_another_uid(void) {
+    const char *key = "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999";
+    HmacAuth auth;
+    hmac_auth_init(&auth, 15000U);
+    uint8_t rnd[HMAC_NONCE_BYTES] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    char nonce[HMAC_NONCE_HEX_LEN + 1U];
+    char sig[HMAC_SHA256_HEX_LEN + 1U];
+
+    hmac_auth_issue_nonce(&auth, rnd, 1000U, CLIENT_A, nonce);
+    hmac_compute_user_request_signature(key, "POST", "/api/v1/toggle", nonce, "alice", "", 0U, sig);
+    TEST_ASSERT_FALSE(hmac_auth_verify_user_request(
+        &auth, CLIENT_A, key, "POST", "/api/v1/toggle", nonce, "mallory", "", 0U, sig, 1100U));
+
+    rnd[0] = 0x55;
+    hmac_auth_issue_nonce(&auth, rnd, 2000U, CLIENT_A, nonce);
+    hmac_compute_user_request_signature(key, "POST", "/api/v1/toggle", nonce, "alice", "", 0U, sig);
+    // A v1 verify of a v2 signature fails, and vice versa.
+    TEST_ASSERT_FALSE(hmac_auth_verify_request(&auth, CLIENT_A, key, "POST", "/api/v1/toggle", nonce, "", 0U, sig, 2100U));
+
+    rnd[0] = 0x66;
+    hmac_auth_issue_nonce(&auth, rnd, 3000U, CLIENT_A, nonce);
+    hmac_compute_user_request_signature(key, "POST", "/api/v1/toggle", nonce, "alice", "", 0U, sig);
+    TEST_ASSERT_TRUE(hmac_auth_verify_user_request(
+        &auth, CLIENT_A, key, "POST", "/api/v1/toggle", nonce, "alice", "", 0U, sig, 3100U));
+}
+
+void test_lan_levels_and_uid_validation(void) {
+    TEST_ASSERT_EQUAL(LAN_LEVEL_ADMIN, lan_level_from_firebase("admin", NULL));
+    TEST_ASSERT_EQUAL(LAN_LEVEL_ADMIN, lan_level_from_firebase("admin", "toggle"));
+    TEST_ASSERT_EQUAL(LAN_LEVEL_MANAGE_USERS, lan_level_from_firebase("member", "manage_users"));
+    TEST_ASSERT_EQUAL(LAN_LEVEL_OTA_REBOOT, lan_level_from_firebase(NULL, "ota_reboot"));
+    TEST_ASSERT_EQUAL(LAN_LEVEL_TOGGLE, lan_level_from_firebase("member", "toggle"));
+    TEST_ASSERT_EQUAL(LAN_LEVEL_NONE, lan_level_from_firebase("member", NULL));
+    TEST_ASSERT_EQUAL(LAN_LEVEL_NONE, lan_level_from_firebase(NULL, "admin"));  // a grant can't say admin
+    TEST_ASSERT_EQUAL(LAN_LEVEL_NONE, lan_level_from_firebase("Admin", "Toggle"));
+    for (int l = LAN_LEVEL_NONE; l <= LAN_LEVEL_ADMIN; ++l) {
+        TEST_ASSERT_EQUAL(l, lan_level_parse(lan_level_str((LanLevel)l)));
+    }
+
+    TEST_ASSERT_TRUE(lan_uid_is_valid("TJ6AhpeuHIZFVGP9gm7bWhzxiB03"));
+    TEST_ASSERT_TRUE(lan_uid_is_valid("user-a_b.c"));
+    TEST_ASSERT_FALSE(lan_uid_is_valid(""));
+    TEST_ASSERT_FALSE(lan_uid_is_valid(NULL));
+    TEST_ASSERT_FALSE(lan_uid_is_valid("a\nb"));
+    TEST_ASSERT_FALSE(lan_uid_is_valid("a b"));
+    TEST_ASSERT_FALSE(lan_uid_is_valid("a/b"));
+    char long_uid[LAN_UID_MAX_LEN + 2U];
+    memset(long_uid, 'a', sizeof(long_uid));
+    long_uid[LAN_UID_MAX_LEN] = '\0';
+    TEST_ASSERT_TRUE(lan_uid_is_valid(long_uid));
+    long_uid[LAN_UID_MAX_LEN] = 'a';
+    long_uid[LAN_UID_MAX_LEN + 1U] = '\0';
+    TEST_ASSERT_FALSE(lan_uid_is_valid(long_uid));
+
+    TEST_ASSERT_TRUE(lan_key_is_valid("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+    TEST_ASSERT_FALSE(lan_key_is_valid("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"));
+    TEST_ASSERT_FALSE(lan_key_is_valid("0123"));
+}
+
+void test_lan_key_table_put_find_remove_and_capacity(void) {
+    static LanKeyTable table;
+    const char *key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    lan_table_init(&table);
+    TEST_ASSERT_EQUAL(-1, lan_table_find(&table, "alice"));
+    TEST_ASSERT_TRUE(lan_table_put(&table, "alice", LAN_LEVEL_TOGGLE, key));
+    TEST_ASSERT_TRUE(lan_table_put(&table, "alice", LAN_LEVEL_ADMIN, key));  // replace, not duplicate
+    TEST_ASSERT_EQUAL(1, lan_table_count(&table));
+    int i = lan_table_find(&table, "alice");
+    TEST_ASSERT_TRUE(i >= 0);
+    TEST_ASSERT_EQUAL(LAN_LEVEL_ADMIN, table.entries[i].level);
+    TEST_ASSERT_FALSE(lan_table_put(&table, "bob", LAN_LEVEL_NONE, key));
+    TEST_ASSERT_FALSE(lan_table_put(&table, "bob", LAN_LEVEL_TOGGLE, "nothex"));
+    TEST_ASSERT_FALSE(lan_table_put(&table, "bad uid", LAN_LEVEL_TOGGLE, key));
+    TEST_ASSERT_TRUE(lan_table_remove(&table, "alice"));
+    TEST_ASSERT_FALSE(lan_table_remove(&table, "alice"));
+    TEST_ASSERT_EQUAL(0, lan_table_count(&table));
+
+    char uid[16];
+    for (unsigned n = 0U; n < LAN_MAX_USERS; ++n) {
+        snprintf(uid, sizeof(uid), "user%u", n);
+        TEST_ASSERT_TRUE(lan_table_put(&table, uid, LAN_LEVEL_TOGGLE, key));
+    }
+    TEST_ASSERT_FALSE(lan_table_put(&table, "one-too-many", LAN_LEVEL_TOGGLE, key));
+    TEST_ASSERT_TRUE(lan_table_put(&table, "user3", LAN_LEVEL_OTA_REBOOT, key));  // update still fits
+    TEST_ASSERT_TRUE(lan_table_remove(&table, "user7"));
+    TEST_ASSERT_TRUE(lan_table_put(&table, "one-too-many", LAN_LEVEL_TOGGLE, key));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_relay_starts_deenergized_and_pulses_300ms);
@@ -504,6 +615,10 @@ int main(void) {
     RUN_TEST(test_command_guard_accepts_fresh_and_rejects_replay_and_stale);
     RUN_TEST(test_command_guard_parses_rotate_secret);
     RUN_TEST(test_ota_semver_and_manifest_validation);
+    RUN_TEST(test_hmac_user_signature_format_vectors);
+    RUN_TEST(test_hmac_user_signature_cannot_be_replayed_as_another_uid);
+    RUN_TEST(test_lan_levels_and_uid_validation);
+    RUN_TEST(test_lan_key_table_put_find_remove_and_capacity);
     RUN_TEST(test_factory_reset_hold_durations);
     RUN_TEST(test_factory_reset_stage_feedback_and_dropouts);
     RUN_TEST(test_reset_pad_threshold_and_baseline_drift);

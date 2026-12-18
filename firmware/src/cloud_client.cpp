@@ -18,6 +18,9 @@ constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L; // Nov 2023
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t REBOOT_DELAY_MS = 1500U;
 constexpr uint32_t SECRET_RETRY_BACKOFF_MS = 30000U;
+constexpr uint32_t LAN_POLL_INTERVAL_MS = 30000U;        // key requests
+constexpr uint32_t LAN_RECHECK_INTERVAL_MS = 5UL * 60UL * 1000UL;  // every stored key vs Firebase
+constexpr uint32_t LAN_STEP_TIMEOUT_MS = 20000U;
 // Bounds a stalled TLS handshake (the ESP32 default is 120 s, which would freeze loop()).
 constexpr int TLS_HANDSHAKE_TIMEOUT_SEC = 15;
 
@@ -61,9 +64,17 @@ static void onFirebaseResult(AsyncResult &aResult) {
         if (gActiveCloudClient != nullptr && aResult.uid() == "setSecret") {
             gActiveCloudClient->onSecretPublishFailed();
         }
+        if (gActiveCloudClient != nullptr && aResult.uid().startsWith("lanGet")) {
+            gActiveCloudClient->onLanSyncResult(aResult.uid(), nullptr);
+        }
     }
     if (aResult.available()) {
         RealtimeDatabaseResult &rtdb = aResult.to<RealtimeDatabaseResult>();
+        if (!rtdb.isStream() && gActiveCloudClient != nullptr && aResult.uid().startsWith("lanGet")) {
+            String payload = rtdb.to<String>();
+            gActiveCloudClient->onLanSyncResult(aResult.uid(), &payload);
+            return;
+        }
         if (rtdb.isStream()) {
             String event = rtdb.event();
             String path = rtdb.dataPath();
@@ -143,6 +154,7 @@ uint64_t CloudClient::currentEpochMs() const {
 }
 
 void CloudClient::stop() {
+    resetLanSync();
     stopped_ = true;
     ready_ = false;
     started_ = false;
@@ -172,8 +184,9 @@ void CloudClient::onSecretPublishFailed() {
     Serial.println(F("[cloud] localSecret upload failed; retrying in 30 s"));
 }
 
-void CloudClient::onLocalToggle(const String &from, bool executed) {
+void CloudClient::onLocalToggle(const String &from, const String &uid, bool executed) {
     localToggleFrom_ = from;
+    localToggleUid_ = uid;
     localToggleExecuted_ = executed;
     localToggleAtSec_ = currentEpochSec();
     localTogglePending_ = true;
@@ -341,6 +354,9 @@ void CloudClient::publishLocalToggle() {
     doc["status"] = localToggleExecuted_ ? "executed" : "cooldown";
     doc["from"] = localToggleFrom_;
     doc["atSec"] = localToggleAtSec_;
+    if (localToggleUid_.length() > 0) {
+        doc["uid"] = localToggleUid_;
+    }
 
     String json;
     serializeJson(doc, json);
@@ -463,6 +479,10 @@ void CloudClient::handleCommandJson(const String &payload) {
             Serial.printf("[cloud] Failed to persist rotated localSecret (command id=%s)\n", cmdId.c_str());
             publishCommandAck(cmdId, "error");
         }
+    } else if (action == CMD_ACTION_LAN_RECHECK) {
+        Serial.printf("[cloud] LAN key re-check requested (command id=%s)\n", cmdId.c_str());
+        lanRecheckRequested_ = true;
+        publishCommandAck(cmdId, "lan_rechecked");
     } else if (action == CMD_ACTION_REBOOT) {
         Serial.printf("[cloud] Scheduled reboot command id=%s\n", cmdId.c_str());
         publishCommandAck(cmdId, "rebooting");
@@ -563,5 +583,170 @@ void CloudClient::loop() {
     if ((ackPending_ || localTogglePending_ || stateDirty_ || metaDirty_ || secretReadyToFlush) &&
         impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
+    }
+
+    serviceLanSync(nowMs);
+}
+
+// ---- Per-user LAN keys --------------------------------------------------------------------------
+
+void CloudClient::resetLanSync() {
+    lanStep_ = LanStep::Idle;
+    lanQueueCount_ = 0;
+    lanCurUid_ = String();
+    lanRecheckRequested_ = true;  // re-verify everything once the cloud is back
+}
+
+bool CloudClient::enqueueLanUid(const String &uid, bool fromRequest) {
+    if (!lan_uid_is_valid(uid.c_str())) {
+        return false;
+    }
+    for (size_t i = 0; i < lanQueueCount_; ++i) {
+        if (lanQueue_[i] == uid) {
+            lanQueueFromRequest_[i] = lanQueueFromRequest_[i] || fromRequest;
+            return true;
+        }
+    }
+    if (lanQueueCount_ >= LAN_QUEUE_LEN) {
+        return false;
+    }
+    lanQueue_[lanQueueCount_] = uid;
+    lanQueueFromRequest_[lanQueueCount_] = fromRequest;
+    ++lanQueueCount_;
+    return true;
+}
+
+// Runs from the Firebase callback; only records results. Network and flash work happens in loop().
+void CloudClient::onLanSyncResult(const String &tag, const String *payload) {
+    if (payload == nullptr) {
+        // A failed read keeps whatever the device has: a transient error must not lock users out.
+        // A request stays in RTDB and is picked up by the next poll.
+        Serial.printf("[lan] %s failed; will retry later\n", tag.c_str());
+        lanStep_ = LanStep::Idle;
+        return;
+    }
+    JsonDocument doc;
+    bool parsed = !deserializeJson(doc, *payload);
+    if (tag == "lanGetRequests" && lanStep_ == LanStep::WaitRequests) {
+        if (parsed && doc.is<JsonObject>()) {
+            for (JsonPair kv : doc.as<JsonObject>()) {
+                enqueueLanUid(String(kv.key().c_str()), true);
+            }
+        }
+        lanStep_ = LanStep::Idle;
+    } else if (tag == "lanGetRole" && lanStep_ == LanStep::WaitRole) {
+        lanCurRole_ = (parsed && doc.is<const char *>()) ? String(doc.as<const char *>()) : String();
+        lanStep_ = LanStep::HaveRole;
+    } else if (tag == "lanGetGrant" && lanStep_ == LanStep::WaitGrant) {
+        lanCurGrant_ = (parsed && doc.is<const char *>()) ? String(doc.as<const char *>()) : String();
+        lanStep_ = LanStep::HaveGrant;
+    }
+}
+
+void CloudClient::applyLanDecision() {
+    const String deviceId = store_->config().deviceId;
+    const String keyPath = "/devices/" + deviceId + "/lanKeys/" + lanCurUid_;
+    LanLevel level = lan_level_from_firebase(lanCurRole_.c_str(), lanCurGrant_.c_str());
+    const LanKeyTable &keys = store_->lanKeys();
+    int index = lan_table_find(&keys, lanCurUid_.c_str());
+
+    if (level == LAN_LEVEL_NONE) {
+        if (index >= 0) {
+            if (store_->removeLanKey(lanCurUid_.c_str())) {
+                Serial.printf("[lan] Revoked LAN key of %s\n", lanCurUid_.c_str());
+                impl_->db.remove(impl_->restClient, keyPath.c_str(), onFirebaseResult, "lanDelKey");
+            } else {
+                Serial.println(F("[lan] Could not save the revocation; retrying on the next check"));
+                lanRecheckRequested_ = true;
+                return;
+            }
+        }
+    } else {
+        String key;
+        if (index >= 0) {
+            key = String(keys.entries[index].key);
+        } else {
+            key = ConfigStore::newRandomKey();
+        }
+        bool changed = index < 0 || keys.entries[index].level != static_cast<uint8_t>(level);
+        if (changed && !store_->putLanKey(lanCurUid_.c_str(), level, key.c_str())) {
+            Serial.println(F("[lan] Could not save a LAN key; the request stays queued in RTDB"));
+            return;
+        }
+        if (changed) {
+            Serial.printf("[lan] %s LAN key of %s (%s)\n", index < 0 ? "Issued" : "Updated",
+                          lanCurUid_.c_str(), lan_level_str(level));
+        }
+        // Publish on a request (the user may have lost it) and whenever the key is new.
+        if (lanCurFromRequest_ || index < 0) {
+            impl_->db.set<String>(impl_->restClient, keyPath.c_str(), key, onFirebaseResult, "lanSetKey");
+        }
+    }
+    if (lanCurFromRequest_) {
+        String reqPath = "/devices/" + deviceId + "/lanKeyRequests/" + lanCurUid_;
+        impl_->db.remove(impl_->restClient, reqPath.c_str(), onFirebaseResult, "lanDelRequest");
+    }
+}
+
+void CloudClient::serviceLanSync(uint32_t nowMs) {
+    if (lanStep_ == LanStep::WaitRequests || lanStep_ == LanStep::WaitRole || lanStep_ == LanStep::WaitGrant) {
+        if ((uint32_t)(nowMs - lanStepAtMs_) >= LAN_STEP_TIMEOUT_MS) {
+            Serial.println(F("[lan] Read timed out; will retry later"));
+            lanStep_ = LanStep::Idle;
+        }
+        return;
+    }
+    if (impl_->restClient.taskCount() != 0) {
+        return;
+    }
+    const String deviceId = store_->config().deviceId;
+
+    if (lanStep_ == LanStep::HaveRole) {
+        String path = "/accessControl/users/" + lanCurUid_ + "/devices/" + deviceId;
+        impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "lanGetGrant");
+        lanStep_ = LanStep::WaitGrant;
+        lanStepAtMs_ = nowMs;
+        return;
+    }
+    if (lanStep_ == LanStep::HaveGrant) {
+        applyLanDecision();
+        lanStep_ = LanStep::Idle;
+        return;
+    }
+
+    // Idle: due work in priority order.
+    if (lanRecheckRequested_ || (uint32_t)(nowMs - lanRecheckAtMs_) >= LAN_RECHECK_INTERVAL_MS) {
+        lanRecheckRequested_ = false;
+        lanRecheckAtMs_ = nowMs;
+        const LanKeyTable &keys = store_->lanKeys();
+        for (size_t i = 0; i < LAN_MAX_USERS; ++i) {
+            if (keys.entries[i].used) {
+                enqueueLanUid(String(keys.entries[i].uid), false);
+            }
+        }
+    }
+    if (lanQueueCount_ > 0) {
+        lanCurUid_ = lanQueue_[0];
+        lanCurFromRequest_ = lanQueueFromRequest_[0];
+        for (size_t i = 1; i < lanQueueCount_; ++i) {
+            lanQueue_[i - 1] = lanQueue_[i];
+            lanQueueFromRequest_[i - 1] = lanQueueFromRequest_[i];
+        }
+        --lanQueueCount_;
+        lanQueue_[lanQueueCount_] = String();
+        lanCurRole_ = String();
+        lanCurGrant_ = String();
+        String path = "/accessControl/users/" + lanCurUid_ + "/role";
+        impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "lanGetRole");
+        lanStep_ = LanStep::WaitRole;
+        lanStepAtMs_ = nowMs;
+        return;
+    }
+    if ((uint32_t)(nowMs - lanPollAtMs_) >= LAN_POLL_INTERVAL_MS) {
+        lanPollAtMs_ = nowMs;
+        String path = "/devices/" + deviceId + "/lanKeyRequests";
+        impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "lanGetRequests");
+        lanStep_ = LanStep::WaitRequests;
+        lanStepAtMs_ = nowMs;
     }
 }

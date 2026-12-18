@@ -18,7 +18,9 @@ typedef enum {
     CMD_ACTION_TOGGLE = 1,
     CMD_ACTION_OTA_UPDATE = 2,
     CMD_ACTION_REBOOT = 3,
-    CMD_ACTION_ROTATE_SECRET = 4
+    CMD_ACTION_ROTATE_SECRET = 4,
+    // Re-check every per-user LAN key against Firebase now (sent after someone's access is reduced).
+    CMD_ACTION_LAN_RECHECK = 5
 } CommandAction;
 
 typedef enum {

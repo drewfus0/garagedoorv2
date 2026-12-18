@@ -61,6 +61,19 @@ void hmac_compute_request_signature(
     size_t body_len,
     char out_hex[HMAC_SHA256_HEX_LEN + 1U]);
 
+// Per-user variant (LAN API v2): when `uid` is not NULL the canonical message gains a UID line:
+//   METHOD + "\n" + PATH + "\n" + NONCE + "\n" + UID + "\n" + BODY
+// so a signature made with one user's key cannot be replayed under another uid. NULL = v1 format.
+void hmac_compute_user_request_signature(
+    const char *secret,
+    const char *method,
+    const char *path,
+    const char *nonce,
+    const char *uid,
+    const char *body,
+    size_t body_len,
+    char out_hex[HMAC_SHA256_HEX_LEN + 1U]);
+
 // Issues a single-use nonce for `client_id` (the requester's IPv4 address) from 16 caller-provided
 // random bytes. Slot choice: expired slots are freed first; a client already holding
 // HMAC_MAX_NONCES_PER_CLIENT nonces reuses its own oldest; otherwise a free slot; if the table is
@@ -86,6 +99,20 @@ bool hmac_auth_verify_request(
     const char *method,
     const char *path,
     const char *nonce,
+    const char *body,
+    size_t body_len,
+    const char *provided_sig_hex,
+    uint32_t now_ms);
+
+// hmac_auth_verify_request with the per-user message format (`uid` NULL = v1 format).
+bool hmac_auth_verify_user_request(
+    HmacAuth *auth,
+    uint32_t client_id,
+    const char *secret,
+    const char *method,
+    const char *path,
+    const char *nonce,
+    const char *uid,
     const char *body,
     size_t body_len,
     const char *provided_sig_hex,

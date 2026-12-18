@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lan_access.h"
+
 static constexpr size_t MAX_WIFI_NETWORKS = 5;
 
 struct WifiNetworkEntry {
@@ -51,6 +53,14 @@ public:
     // True once the device has a complete Firebase login (the enrollment step has run).
     bool isEnrolled() const;
 
+    // Per-user LAN keys (/lan_keys.json). Every change is saved before it returns true; on a failed
+    // save the table in memory is restored, so a key never works unless it is on flash.
+    const LanKeyTable &lanKeys() const { return lanKeys_; }
+    bool putLanKey(const char *uid, LanLevel level, const char *key);
+    bool removeLanKey(const char *uid);
+    // A new random 64-hex key (also used for localSecret).
+    static String newRandomKey();
+
     DeviceConfig &config() { return config_; }
     const DeviceConfig &config() const { return config_; }
 
@@ -69,8 +79,11 @@ private:
     bool saveOrRollback(const DeviceConfig &before);
     void applyDefaultsAndBootstrap();
     static String newLocalSecret();
+    void loadLanKeys();
+    bool saveLanKeys();
 
     DeviceConfig config_;
+    LanKeyTable lanKeys_;
     bool mounted_ = false;
 };
 

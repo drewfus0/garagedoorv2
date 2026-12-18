@@ -21,6 +21,9 @@ constexpr const char *CONFIG_TMP_PATH = "/config.tmp";
 constexpr const char *CONFIG_BAK_PATH = "/config.bak";
 constexpr const char *CONFIG_CORRUPT_PATH = "/config.corrupt";
 constexpr const char *LAST_CMD_PATH = "/last_cmd.txt";
+constexpr const char *LAN_KEYS_PATH = "/lan_keys.json";
+constexpr const char *LAN_KEYS_TMP_PATH = "/lan_keys.tmp";
+constexpr const char *LAN_KEYS_BAK_PATH = "/lan_keys.bak";
 } // namespace
 
 void ConfigStore::fillRandomBytes(uint8_t *out, size_t len) {
@@ -74,7 +77,110 @@ bool ConfigStore::begin() {
         }
     }
     mounted_ = true;
-    return load();
+    bool ok = load();
+    loadLanKeys();
+    return ok;
+}
+
+void ConfigStore::loadLanKeys() {
+    lan_table_init(&lanKeys_);
+    for (const char *path : {LAN_KEYS_PATH, LAN_KEYS_TMP_PATH, LAN_KEYS_BAK_PATH}) {
+        File file = LittleFS.open(path, "r");
+        if (!file) {
+            continue;
+        }
+        JsonDocument doc;
+        DeserializationError err = deserializeJson(doc, file);
+        file.close();
+        if (err || !doc.is<JsonArray>()) {
+            Serial.printf("[config] %s unreadable (%s); trying the next copy\n", path, err.c_str());
+            continue;
+        }
+        for (JsonObject entry : doc.as<JsonArray>()) {
+            const char *uid = entry["uid"] | "";
+            const char *key = entry["key"] | "";
+            LanLevel level = lan_level_parse(entry["level"] | "");
+            if (!lan_table_put(&lanKeys_, uid, level, key)) {
+                Serial.println(F("[config] Skipping an invalid LAN key entry"));
+            }
+        }
+        Serial.printf("[config] Loaded %u LAN user key(s) from %s\n",
+                      static_cast<unsigned>(lan_table_count(&lanKeys_)), path);
+        return;
+    }
+}
+
+bool ConfigStore::saveLanKeys() {
+    if (!mounted_) {
+        return false;
+    }
+    JsonDocument doc;
+    JsonArray arr = doc.to<JsonArray>();
+    for (size_t i = 0; i < LAN_MAX_USERS; ++i) {
+        const LanKeyEntry &e = lanKeys_.entries[i];
+        if (!e.used) {
+            continue;
+        }
+        JsonObject o = arr.add<JsonObject>();
+        o["uid"] = e.uid;
+        o["level"] = lan_level_str(static_cast<LanLevel>(e.level));
+        o["key"] = e.key;
+    }
+    File tmp = LittleFS.open(LAN_KEYS_TMP_PATH, "w");
+    if (!tmp) {
+        return false;
+    }
+    size_t expected = measureJson(doc);
+    size_t written = serializeJson(doc, tmp);
+    tmp.close();
+    if (written != expected) {
+        LittleFS.remove(LAN_KEYS_TMP_PATH);
+        return false;
+    }
+    // Same order as save(): keep the current file as the backup, then promote the temp file.
+    if (LittleFS.exists(LAN_KEYS_PATH)) {
+        LittleFS.remove(LAN_KEYS_BAK_PATH);
+        if (!LittleFS.rename(LAN_KEYS_PATH, LAN_KEYS_BAK_PATH)) {
+            LittleFS.remove(LAN_KEYS_PATH);
+        }
+    }
+    return LittleFS.rename(LAN_KEYS_TMP_PATH, LAN_KEYS_PATH);
+}
+
+// Rollback restores only the touched entry: copying the whole table (~6 KB) would sit on the
+// 8 KB loop-task stack.
+bool ConfigStore::putLanKey(const char *uid, LanLevel level, const char *key) {
+    int existing = lan_table_find(&lanKeys_, uid);
+    LanKeyEntry previous = {};
+    if (existing >= 0) {
+        previous = lanKeys_.entries[existing];
+    }
+    if (!lan_table_put(&lanKeys_, uid, level, key)) {
+        return false;
+    }
+    if (!saveLanKeys()) {
+        if (existing >= 0) {
+            lanKeys_.entries[existing] = previous;
+        } else {
+            lan_table_remove(&lanKeys_, uid);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ConfigStore::removeLanKey(const char *uid) {
+    int index = lan_table_find(&lanKeys_, uid);
+    if (index < 0) {
+        return true;  // already gone
+    }
+    LanKeyEntry previous = lanKeys_.entries[index];
+    lan_table_remove(&lanKeys_, uid);
+    if (!saveLanKeys()) {
+        lanKeys_.entries[index] = previous;
+        return false;
+    }
+    return true;
 }
 
 void ConfigStore::applyDefaultsAndBootstrap() {
@@ -299,6 +405,10 @@ bool ConfigStore::save() {
     return true;
 }
 
+String ConfigStore::newRandomKey() {
+    return newLocalSecret();
+}
+
 String ConfigStore::newLocalSecret() {
     uint8_t raw[HMAC_SECRET_BYTES];
     fillRandomBytes(raw, sizeof(raw));
@@ -327,14 +437,23 @@ bool ConfigStore::factoryReset(bool keepWifi) {
     if (!mounted_) {
         return false;
     }
+    // Per-user LAN keys go in both modes: a reset device must not keep honouring old users.
+    bool ok = true;
+    for (const char *path : {LAN_KEYS_PATH, LAN_KEYS_TMP_PATH, LAN_KEYS_BAK_PATH}) {
+        if (LittleFS.exists(path) && !LittleFS.remove(path)) {
+            Serial.printf("[config] Factory reset could not delete %s\n", path);
+            ok = false;
+        }
+    }
+    lan_table_init(&lanKeys_);
+
     if (keepWifi) {
         DeviceConfig before = config_;
         config_.firebase = FirebaseConfig();
         config_.localSecret = newLocalSecret();
-        return saveOrRollback(before);
+        return saveOrRollback(before) && ok;
     }
 
-    bool ok = true;
     for (const char *path : {CONFIG_PATH, CONFIG_TMP_PATH, CONFIG_BAK_PATH, CONFIG_CORRUPT_PATH, LAST_CMD_PATH}) {
         if (LittleFS.exists(path) && !LittleFS.remove(path)) {
             Serial.printf("[config] Factory reset could not delete %s\n", path);

@@ -20,7 +20,7 @@ const char *encryptionToStr(wifi_auth_mode_t enc) {
     }
 }
 
-const char *COLLECTED_HEADERS[] = {"X-Nonce", "X-Signature"};
+const char *COLLECTED_HEADERS[] = {"X-Nonce", "X-Signature", "X-User"};
 
 // Minimal local setup/control UI served from flash (const data stays in flash on the ESP32).
 // Uses sessionStorage for localSecret, textContent-only DOM updates, and
@@ -236,12 +236,13 @@ bool LocalApi::consumeMetaChanged() {
     return changed;
 }
 
-bool LocalApi::consumeLocalToggle(String &from, bool &executed) {
+bool LocalApi::consumeLocalToggle(String &from, String &uid, bool &executed) {
     if (!localTogglePending_) {
         return false;
     }
     localTogglePending_ = false;
     from = localToggleFrom_;
+    uid = localToggleUid_;
     executed = localToggleExecuted_;
     return true;
 }
@@ -272,25 +273,47 @@ uint32_t LocalApi::clientId() {
     return static_cast<uint32_t>(server_.client().remoteIP());
 }
 
-bool LocalApi::verifyHmac(const char *method, const char *path, const String &body) {
+// Authenticates a signed request and checks the caller's level.
+// - With X-User: the per-user key for that uid (LAN API v2 message format, uid included).
+// - Without: the shared localSecret (v1 format). While unenrolled it is the setup credential and has
+//   full access; once enrolled it counts as ota_reboot, so WiFi and device settings need a
+//   manage_users (or admin) user key. That closes the old gap where any secret holder could
+//   repoint the device's Firebase login.
+// Sends 401 (bad signature, unknown user) or 403 (level too low) itself and returns false.
+bool LocalApi::verifyHmac(const char *method, const char *path, const String &body, LanLevel minLevel) {
     String nonce = server_.header(F("X-Nonce"));
     String sig = server_.header(F("X-Signature"));
-    const String &secret = store_->config().localSecret;
+    String uid = server_.header(F("X-User"));
+    callerUid_ = String();
 
-    bool ok = hmac_auth_verify_request(
-        &hmac_,
-        clientId(),
-        secret.c_str(),
-        method,
-        path,
-        nonce.c_str(),
-        body.c_str(),
-        body.length(),
-        sig.c_str(),
-        millis());
+    LanLevel level = LAN_LEVEL_NONE;
+    bool ok = false;
+    if (uid.length() > 0) {
+        const LanKeyTable &keys = store_->lanKeys();
+        int index = lan_uid_is_valid(uid.c_str()) ? lan_table_find(&keys, uid.c_str()) : -1;
+        // An unknown uid still runs the check (with a key nothing can match) so the nonce is
+        // consumed exactly as for a wrong signature.
+        const char *key = index >= 0 ? keys.entries[index].key : "-";
+        ok = hmac_auth_verify_user_request(&hmac_, clientId(), key, method, path, nonce.c_str(),
+                                           uid.c_str(), body.c_str(), body.length(), sig.c_str(), millis());
+        ok = ok && index >= 0;
+        if (ok) {
+            level = static_cast<LanLevel>(keys.entries[index].level);
+            callerUid_ = uid;
+        }
+    } else {
+        const String &secret = store_->config().localSecret;
+        ok = hmac_auth_verify_request(&hmac_, clientId(), secret.c_str(), method, path, nonce.c_str(),
+                                      body.c_str(), body.length(), sig.c_str(), millis());
+        level = isEnrolled() ? LAN_LEVEL_OTA_REBOOT : LAN_LEVEL_ADMIN;
+    }
 
     if (!ok) {
         sendError(401, "unauthorized", "Invalid or expired HMAC challenge signature");
+        return false;
+    }
+    if (level < minLevel) {
+        sendError(403, "insufficient_level", "Your access level does not allow this request");
         return false;
     }
     return true;
@@ -368,7 +391,7 @@ void LocalApi::handleChallenge() {
 }
 
 void LocalApi::handleStatus() {
-    if (!verifyHmac("GET", "/api/v1/status", String())) {
+    if (!verifyHmac("GET", "/api/v1/status", String(), LAN_LEVEL_TOGGLE)) {
         return;
     }
 
@@ -392,7 +415,7 @@ void LocalApi::handleStatus() {
 
 void LocalApi::handleToggle() {
     String body = server_.arg("plain");
-    if (!verifyHmac("POST", "/api/v1/toggle", body)) {
+    if (!verifyHmac("POST", "/api/v1/toggle", body, LAN_LEVEL_TOGGLE)) {
         return;
     }
 
@@ -401,6 +424,7 @@ void LocalApi::handleToggle() {
     if (!relay_controller_trigger(relay_, nowMs)) {
         Serial.printf("[api] LAN toggle from %s rejected by cooldown\n", from.c_str());
         localToggleFrom_ = from;
+        localToggleUid_ = callerUid_;
         localToggleExecuted_ = false;
         localTogglePending_ = true;
         JsonDocument doc;
@@ -414,6 +438,7 @@ void LocalApi::handleToggle() {
 
     Serial.printf("[api] LAN toggle from %s\n", from.c_str());
     localToggleFrom_ = from;
+    localToggleUid_ = callerUid_;
     localToggleExecuted_ = true;
     localTogglePending_ = true;
     JsonDocument doc;
@@ -425,7 +450,7 @@ void LocalApi::handleToggle() {
 }
 
 void LocalApi::handleWifiList() {
-    if (!verifyHmac("GET", "/api/v1/wifi/networks", String())) {
+    if (!verifyHmac("GET", "/api/v1/wifi/networks", String(), LAN_LEVEL_MANAGE_USERS)) {
         return;
     }
 
@@ -444,7 +469,7 @@ void LocalApi::handleWifiList() {
 }
 
 void LocalApi::handleWifiScan() {
-    if (!verifyHmac("GET", "/api/v1/wifi/scan", String())) {
+    if (!verifyHmac("GET", "/api/v1/wifi/scan", String(), LAN_LEVEL_MANAGE_USERS)) {
         return;
     }
 
@@ -474,7 +499,7 @@ void LocalApi::handleWifiScan() {
 
 void LocalApi::handleWifiUpsert() {
     String body = server_.arg("plain");
-    if (!verifyHmac("POST", "/api/v1/wifi/networks", body)) {
+    if (!verifyHmac("POST", "/api/v1/wifi/networks", body, LAN_LEVEL_MANAGE_USERS)) {
         return;
     }
 
@@ -512,7 +537,7 @@ void LocalApi::handleWifiUpsert() {
 
 void LocalApi::handleWifiDelete() {
     String body = server_.arg("plain");
-    if (!verifyHmac("DELETE", "/api/v1/wifi/networks", body)) {
+    if (!verifyHmac("DELETE", "/api/v1/wifi/networks", body, LAN_LEVEL_MANAGE_USERS)) {
         return;
     }
 
@@ -543,7 +568,7 @@ void LocalApi::handleWifiDelete() {
 
 void LocalApi::handleDeviceUpdate() {
     String body = server_.arg("plain");
-    if (!verifyHmac("POST", "/api/v1/device", body)) {
+    if (!verifyHmac("POST", "/api/v1/device", body, LAN_LEVEL_MANAGE_USERS)) {
         return;
     }
 
@@ -643,7 +668,7 @@ void LocalApi::handleDeviceUpdate() {
 
 void LocalApi::handleOtaUpdate() {
     String body = server_.arg("plain");
-    if (!verifyHmac("POST", "/api/v1/ota/update", body)) {
+    if (!verifyHmac("POST", "/api/v1/ota/update", body, LAN_LEVEL_OTA_REBOOT)) {
         return;
     }
 

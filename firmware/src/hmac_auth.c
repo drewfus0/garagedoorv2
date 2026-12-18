@@ -230,6 +230,18 @@ void hmac_compute_request_signature(
     const char *body,
     size_t body_len,
     char out_hex[HMAC_SHA256_HEX_LEN + 1U]) {
+    hmac_compute_user_request_signature(secret, method, path, nonce, NULL, body, body_len, out_hex);
+}
+
+void hmac_compute_user_request_signature(
+    const char *secret,
+    const char *method,
+    const char *path,
+    const char *nonce,
+    const char *uid,
+    const char *body,
+    size_t body_len,
+    char out_hex[HMAC_SHA256_HEX_LEN + 1U]) {
     static const char NL = '\n';
     HmacStream stream;
     hmac_stream_init(&stream, (const uint8_t *)secret, strlen(secret));
@@ -239,6 +251,10 @@ void hmac_compute_request_signature(
     hmac_stream_update(&stream, &NL, 1U);
     hmac_stream_update(&stream, nonce, strlen(nonce));
     hmac_stream_update(&stream, &NL, 1U);
+    if (uid != NULL) {
+        hmac_stream_update(&stream, uid, strlen(uid));
+        hmac_stream_update(&stream, &NL, 1U);
+    }
     if (body != NULL && body_len > 0U) {
         hmac_stream_update(&stream, body, body_len);
     }
@@ -352,6 +368,22 @@ bool hmac_auth_verify_request(
     size_t body_len,
     const char *provided_sig_hex,
     uint32_t now_ms) {
+    return hmac_auth_verify_user_request(
+        auth, client_id, secret, method, path, nonce, NULL, body, body_len, provided_sig_hex, now_ms);
+}
+
+bool hmac_auth_verify_user_request(
+    HmacAuth *auth,
+    uint32_t client_id,
+    const char *secret,
+    const char *method,
+    const char *path,
+    const char *nonce,
+    const char *uid,
+    const char *body,
+    size_t body_len,
+    const char *provided_sig_hex,
+    uint32_t now_ms) {
     if (secret == NULL || method == NULL || path == NULL ||
         nonce == NULL || provided_sig_hex == NULL) {
         return false;
@@ -390,7 +422,7 @@ bool hmac_auth_verify_request(
     memset(auth->slots[matched_index].nonce, 0, sizeof(auth->slots[matched_index].nonce));
 
     char expected_hex[HMAC_SHA256_HEX_LEN + 1U];
-    hmac_compute_request_signature(secret, method, path, nonce, body, body_len, expected_hex);
+    hmac_compute_user_request_signature(secret, method, path, nonce, uid, body, body_len, expected_hex);
 
     char normalized_sig[HMAC_SHA256_HEX_LEN + 1U];
     for (size_t i = 0U; i < HMAC_SHA256_HEX_LEN; ++i) {

@@ -5,6 +5,7 @@
 #include <WebServer.h>
 
 #include "config_store.h"
+#include "lan_access.h"
 #include "door_sensor.h"
 #include "hmac_auth.h"
 #include "relay_controller.h"
@@ -28,11 +29,12 @@ public:
     bool consumeMetaChanged();
     bool consumeCloudCredentialsChanged();
     // Latest LAN toggle request (executed or refused by cooldown), for the Firebase localToggle feed.
-    bool consumeLocalToggle(String &from, bool &executed);
+    // Latest LAN toggle: caller IP, caller uid (empty when the shared localSecret was used).
+    bool consumeLocalToggle(String &from, String &uid, bool &executed);
 
 private:
     uint32_t clientId();
-    bool verifyHmac(const char *method, const char *path, const String &body);
+    bool verifyHmac(const char *method, const char *path, const String &body, LanLevel minLevel);
     void sendJson(int statusCode, const String &json);
     void sendError(int statusCode, const char *code, const char *message);
 
@@ -66,6 +68,8 @@ private:
     bool localTogglePending_ = false;
     bool localToggleExecuted_ = false;
     String localToggleFrom_;
+    String localToggleUid_;
+    String callerUid_;  // uid of the request being handled (empty = localSecret)
 };
 
 #endif // GARAGEDOOR_LOCAL_API_H
