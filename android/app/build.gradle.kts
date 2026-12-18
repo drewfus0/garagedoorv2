@@ -46,8 +46,8 @@ android {
         applicationId = "com.garagedoor.v2"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "2.0.2"
+        versionCode = 4
+        versionName = "2.0.3"
 
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${updateManifestUrl.get()}\"")
 
