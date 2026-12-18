@@ -46,6 +46,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 fun AddDeviceScreen(onClose: () -> Unit, vm: AddDeviceViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
+    var adopting by rememberSaveable { mutableStateOf(false) }
+    if (adopting) {
+        AdoptDeviceScreen(onBack = { adopting = false })
+        return
+    }
 
     val leave = {
         if (state.accountCreated && state.step != AddDeviceStep.DONE) {
@@ -103,7 +108,14 @@ fun AddDeviceScreen(onClose: () -> Unit, vm: AddDeviceViewModel = viewModel()) {
             state.error?.let { ErrorCard(it) }
 
             when (state.step) {
-                AddDeviceStep.CONNECT -> ConnectStep(state, vm::connectToSetupNetwork)
+                AddDeviceStep.CONNECT -> {
+                    ConnectStep(state, vm::connectToSetupNetwork)
+                    OutlinedButton(
+                        onClick = { adopting = true },
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Or: adopt a device set up from its own page") }
+                }
                 AddDeviceStep.WIFI -> WifiStep(state, vm::saveHomeWifi)
                 AddDeviceStep.FIND_ON_LAN -> FindStep(state, vm::retryFindOnLan, vm::useManualHost)
                 AddDeviceStep.ENROLL -> EnrollStep(state, vm::enroll)
