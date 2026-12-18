@@ -868,3 +868,9 @@ dialog::backdrop {
   flex: 1 1 10rem;
   min-width: 0;
 }
+
+/* Sticker codes (device ID, setup WiFi password) are shown in clear so they can be checked. */
+.mono {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  letter-spacing: 0.05em;
+}

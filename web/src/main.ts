@@ -804,8 +804,11 @@ function renderAdoptions(): void {
 
       if (verified === undefined) {
         const pw = document.createElement("input");
-        pw.type = "password";
+        pw.type = "text";
+        pw.className = "mono";
         pw.maxLength = 16;
+        pw.spellcheck = false;
+        pw.autocapitalize = "none";
         pw.placeholder = "Setup WiFi password";
         pw.autocomplete = "off";
         const check = document.createElement("button");

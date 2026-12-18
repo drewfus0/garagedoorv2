@@ -40,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -113,8 +112,8 @@ private fun OpenWindowForm(busy: Boolean, onOpen: (String, String, Int) -> Unit)
         onValueChange = { password = it.trim().take(16) },
         label = { Text("Setup WiFi password (sticker)") },
         singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrect = false),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrect = false),
         supportingText = { Text("Stays on this phone; ${password.length} of 16 characters") },
         modifier = Modifier.fillMaxWidth()
     )
@@ -170,7 +169,8 @@ private fun AdoptionCard(
                             onValueChange = { pw = it.trim().take(16) },
                             label = { Text("Sticker password to verify") },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrect = false),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedButton(onClick = { onVerify(row.deviceId, pw) }, enabled = pw.length == 16) { Text("Verify") }
