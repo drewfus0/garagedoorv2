@@ -82,8 +82,23 @@ cd firmware
 pio run -e lolin_d32_pro
 ```
 
-### 3. Provision Device Cloud Credentials & Verified OTA
-Push Firebase device credentials to the controller over its HMAC-authenticated LAN API:
+### 3. Add a New Controller (Enrollment) & Verified OTA
+1. **Flash it over USB** (bench D32 PRO: jumper GPIO0 to GND and press RESET first):
+   ```bash
+   ./scripts/flash-device.sh --port COM21
+   ```
+   It prints the device ID and the setup WiFi password (`GarageDoor-<id>`). Write them on a sticker on the board.
+   Remove the jumper and press RESET.
+2. **Enroll it from the Android app** (admins only): Dashboard > Add device (the circled +). The app joins the
+   setup network, reads the device's LAN secret (an unenrolled device only shares it with setup-network clients),
+   gives it your home WiFi, finds it on the LAN, creates a Firebase login for it with a generated password, maps
+   the account to the device ID in `/accessControl/devices`, sends the login to the device, and waits until it is
+   online. Then grant family members access under Manage Users.
+
+The web app can't do this: an HTTPS page can't call a device's plain-HTTP LAN address.
+
+Manual fallback (no Android): create the account in the Firebase console, add `/accessControl/devices/<uid>` =
+`"<deviceId>"`, and push the login over the LAN:
 ```bash
 ./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
 ```

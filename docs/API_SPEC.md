@@ -89,7 +89,7 @@
 ```
 
 ### Security Invariants
-- `/accessControl` root and `/accessControl/devices` are non-readable and non-writable by all clients (device UID mappings are managed via Firebase Console / Admin SDK only).
+- `/accessControl` root and `/accessControl/devices` are non-readable by all clients. Global admins may **create** a mapping `/accessControl/devices/{deviceUid}: "<6 lowercase hex device ID>"` (device enrollment) or **delete** one (retiring a device), but never repoint an existing mapping. Nobody else can write there.
 - **Global Admins** (`accessControl/users/{uid} === true` or `role === "admin"`) can read all `/devices` (including `localSecret`), write any command to `/devices/{deviceId}/command`, manage all users in `/accessControl/users` (except self-deletion/self-demotion), and manage `/accessRequests`.
 - **Per-Device Members** (`accessControl/users/{uid}/role === "member"`) have a hierarchical access level per device under `devices/{deviceId}`:
   - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
@@ -131,7 +131,8 @@ All responses use `Content-Type: application/json`.
 
 | Method | Path | Auth | Description |
 | :--- | :--- | :---: | :--- |
-| `GET` | `/api/v1/info` | No | `{ deviceId, name, firmwareVersion, apiVersion, mode }` |
+| `GET` | `/api/v1/info` | No | `{ deviceId, name, firmwareVersion, apiVersion, mode, enrolled }` (`enrolled`: has a Firebase login; 2.1.0-alpha.3+) |
+| `GET` | `/api/v1/setup/secret` | No | `{ deviceId, localSecret }`, only while the device is in AP setup mode, the client is on its setup network (`192.168.4.x`), and the device is not enrolled. Otherwise `403 not_in_setup`. Trust on first use: joining the setup network needs its WPA2 password. |
 | `GET` | `/api/v1/challenge` | No | `{ nonce, expiresInSec }` |
 | `GET` | `/api/v1/status` | HMAC | `{ doorState, uptimeSec, freeHeap, rssi, ssid, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
 | `POST` | `/api/v1/toggle` | HMAC | Triggers 300 ms relay pulse. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |

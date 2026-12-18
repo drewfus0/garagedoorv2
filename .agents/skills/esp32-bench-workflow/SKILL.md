@@ -77,7 +77,12 @@ Test `/api/v1/*` endpoints over mDNS or the AP IP (`192.168.4.1`) with [scripts/
 ```
 `POST /api/v1/toggle` pulses the real relay. Confirm with the user before toggling a door that is installed.
 
-### Cloud Credential Provisioning
+### Enrolling a New Controller
+`./scripts/flash-device.sh --port COMx` flashes and prints the device ID and setup WiFi password; then use the
+Android app's Add device flow (README "Add a New Controller"). An unenrolled device in AP mode serves its LAN
+secret at `GET /api/v1/setup/secret` to setup-network clients only.
+
+### Cloud Credential Provisioning (manual fallback)
 Push Firebase device credentials to the controller over LAN without reflashing:
 ```bash
 ./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
