@@ -1,7 +1,7 @@
 #ifndef GARAGEDOOR_VERSION_H
 #define GARAGEDOOR_VERSION_H
 
-#define FIRMWARE_VERSION "2.1.0-alpha.6"
+#define FIRMWARE_VERSION "2.1.0-alpha.7"
 #define LOCAL_API_VERSION 1
 
 // OTA channel and manifest "board" value. Devices only fetch OTA_BASE_URL/<OTA_BOARD>/version.json
