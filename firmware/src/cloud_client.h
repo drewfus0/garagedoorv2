@@ -108,7 +108,7 @@ private:
     // Per-user LAN keys: the device polls /devices/<id>/lanKeyRequests, reads each user's role and
     // grant from /accessControl, then mints, updates or revokes that user's key. One read at a time
     // on the REST session; every key is re-checked periodically and on a lan_recheck command.
-    enum class LanStep : uint8_t { Idle, WaitRequests, WaitRole, HaveRole, WaitGrant, HaveGrant };
+    enum class LanStep : uint8_t { Idle, WaitRequests, WaitRole, HaveRole, WaitGrant, HaveGrant, WaitKeys, HaveKeys };
     static constexpr size_t LAN_QUEUE_LEN = LAN_MAX_USERS + 8U;
     LanStep lanStep_ = LanStep::Idle;
     uint32_t lanStepAtMs_ = 0;
@@ -122,6 +122,10 @@ private:
     bool lanCurFromRequest_ = false;
     String lanCurRole_;
     String lanCurGrant_;
+    // Published keys this device no longer holds (e.g. after a factory reset), to delete from RTDB.
+    bool lanPruneRequested_ = true;
+    String lanStaleUids_[LAN_MAX_USERS];
+    size_t lanStaleCount_ = 0;
 
     // Self-registration and adoption (design phase 3). Until an admin adopts the device it only
     // posts /pendingAdoptions/<id> (while an invite is open) and checks whether it can read its own

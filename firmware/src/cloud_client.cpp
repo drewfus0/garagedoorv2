@@ -662,6 +662,8 @@ void CloudClient::resetLanSync() {
     lanQueueCount_ = 0;
     lanCurUid_ = String();
     lanRecheckRequested_ = true;  // re-verify everything once the cloud is back
+    lanPruneRequested_ = true;
+    lanStaleCount_ = 0;
 }
 
 bool CloudClient::enqueueLanUid(const String &uid, bool fromRequest) {
@@ -701,6 +703,18 @@ void CloudClient::onLanSyncResult(const String &tag, const String *payload) {
             }
         }
         lanStep_ = LanStep::Idle;
+    } else if (tag == "lanGetKeys" && lanStep_ == LanStep::WaitKeys) {
+        lanStaleCount_ = 0;
+        if (parsed && doc.is<JsonObject>()) {
+            const LanKeyTable &keys = store_->lanKeys();
+            for (JsonPair kv : doc.as<JsonObject>()) {
+                const char *uid = kv.key().c_str();
+                if (lan_table_find(&keys, uid) < 0 && lan_uid_is_valid(uid) && lanStaleCount_ < LAN_MAX_USERS) {
+                    lanStaleUids_[lanStaleCount_++] = String(uid);
+                }
+            }
+        }
+        lanStep_ = LanStep::HaveKeys;
     } else if (tag == "lanGetRole" && lanStep_ == LanStep::WaitRole) {
         // String values arrive unquoted from the library, so they are not parsed as JSON.
         char value[32];
@@ -764,7 +778,8 @@ void CloudClient::applyLanDecision() {
 }
 
 void CloudClient::serviceLanSync(uint32_t nowMs) {
-    if (lanStep_ == LanStep::WaitRequests || lanStep_ == LanStep::WaitRole || lanStep_ == LanStep::WaitGrant) {
+    if (lanStep_ == LanStep::WaitRequests || lanStep_ == LanStep::WaitRole || lanStep_ == LanStep::WaitGrant ||
+        lanStep_ == LanStep::WaitKeys) {
         if ((uint32_t)(nowMs - lanStepAtMs_) >= LAN_STEP_TIMEOUT_MS) {
             Serial.println(F("[lan] Read timed out; will retry later"));
             lanStep_ = LanStep::Idle;
@@ -788,10 +803,32 @@ void CloudClient::serviceLanSync(uint32_t nowMs) {
         lanStep_ = LanStep::Idle;
         return;
     }
+    if (lanStep_ == LanStep::HaveKeys) {
+        // A key in RTDB that this device does not hold can never work; delete it so that user's app
+        // sees no key and asks for a new one.
+        for (size_t i = 0; i < lanStaleCount_; ++i) {
+            Serial.printf("[lan] Removing stale published key of %s\n", lanStaleUids_[i].c_str());
+            String path = "/devices/" + deviceId + "/lanKeys/" + lanStaleUids_[i];
+            impl_->db.remove(impl_->restClient, path.c_str(), onFirebaseResult, "lanDelStale");
+            lanStaleUids_[i] = String();
+        }
+        lanStaleCount_ = 0;
+        lanStep_ = LanStep::Idle;
+        return;
+    }
 
     // Idle: due work in priority order.
+    if (lanPruneRequested_) {
+        lanPruneRequested_ = false;
+        String path = "/devices/" + deviceId + "/lanKeys";
+        impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "lanGetKeys");
+        lanStep_ = LanStep::WaitKeys;
+        lanStepAtMs_ = nowMs;
+        return;
+    }
     if (lanRecheckRequested_ || (uint32_t)(nowMs - lanRecheckAtMs_) >= LAN_RECHECK_INTERVAL_MS) {
         lanRecheckRequested_ = false;
+        lanPruneRequested_ = true;  // after this pass, also drop published keys it no longer holds
         lanRecheckAtMs_ = nowMs;
         const LanKeyTable &keys = store_->lanKeys();
         for (size_t i = 0; i < LAN_MAX_USERS; ++i) {
