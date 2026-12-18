@@ -58,6 +58,7 @@ function requireEl<T extends HTMLElement>(id: string): T {
 const statusBanner = requireEl<HTMLDivElement>("status-banner");
 const userBar = requireEl<HTMLDivElement>("user-bar");
 const userEmailEl = requireEl<HTMLSpanElement>("user-email");
+const androidApkLink = requireEl<HTMLAnchorElement>("link-android-apk");
 const btnSignOut = requireEl<HTMLButtonElement>("btn-sign-out");
 
 const mainNav = requireEl<HTMLElement>("main-nav");
@@ -932,6 +933,37 @@ window.setInterval(() => {
   }
 }, 30_000);
 
+interface AndroidApkManifest {
+  versionName: string;
+  path: string;
+}
+
+let androidApkManifest: Promise<AndroidApkManifest | null> | null = null;
+
+// The APK is published to /apk/ by scripts/release-android.sh. The button stays hidden until a
+// signed-in user is shown and a release actually exists.
+function fetchAndroidApkManifest(): Promise<AndroidApkManifest | null> {
+  androidApkManifest ??= fetch("/apk/latest.json", { cache: "no-store" })
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const data = (await res.json()) as Partial<AndroidApkManifest>;
+      if (typeof data.path !== "string" || !/^[\w.-]+\.apk$/.test(data.path)) return null;
+      return { versionName: String(data.versionName ?? ""), path: data.path };
+    })
+    .catch(() => null);
+  return androidApkManifest;
+}
+
+async function showAndroidApkLink(): Promise<void> {
+  const manifest = await fetchAndroidApkManifest();
+  if (!manifest || !currentUser) return;
+  androidApkLink.href = `/apk/${manifest.path}`;
+  androidApkLink.title = manifest.versionName
+    ? `Download the Android app (v${manifest.versionName})`
+    : "Download the Android app";
+  androidApkLink.hidden = false;
+}
+
 subscribeAuth((user) => {
   currentUser = user;
   clearAuthError();
@@ -940,6 +972,7 @@ subscribeAuth((user) => {
     detachSelfAccessListener();
     detachAllUserDataListeners();
     userBar.hidden = true;
+    androidApkLink.hidden = true;
     mainNav.hidden = true;
     userEmailEl.textContent = "";
     showView("auth");
@@ -948,5 +981,6 @@ subscribeAuth((user) => {
 
   userBar.hidden = false;
   userEmailEl.textContent = user.email || user.displayName || user.uid;
+  void showAndroidApkLink();
   startAccessSync(user);
 });

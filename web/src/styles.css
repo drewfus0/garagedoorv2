@@ -117,6 +117,7 @@ body {
 .user-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.75rem;
 }
 
@@ -268,6 +269,11 @@ button:focus-visible {
   justify-content: center;
   gap: 0.5rem;
   transition: background-color 120ms ease, opacity 120ms ease;
+  text-decoration: none;
+}
+
+.btn[hidden] {
+  display: none;
 }
 
 .btn:disabled {

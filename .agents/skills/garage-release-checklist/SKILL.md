@@ -63,7 +63,7 @@ Then it runs five gates:
 ```bash
 cd web && npm run deploy
 ```
-This runs `scripts/deploy-web.sh`: it builds the PWA, copies `web/dist/` into `firebase/public/`, and restores the `/ota/` artifacts. It uses local `web/public/ota/` if present, otherwise it downloads the live ones and checks their SHA-256. It aborts rather than wiping `/ota/` unless `--allow-missing-ota` is passed. It deploys Hosting only. Afterwards, check that `https://rainbowgarage-v2.web.app/ota/version.json` still returns `200 OK`.
+This runs `scripts/deploy-web.sh`: it builds the PWA, copies `web/dist/` into `firebase/public/`, and restores the `/ota/` artifacts. It uses local `web/public/ota/` if present, otherwise it downloads the live ones and checks their SHA-256. It aborts rather than wiping `/ota/` unless `--allow-missing-ota` is passed. It also keeps the `/apk/` Android download the same way (local `web/public/apk/`, else the verified live copy; no APK is fine). It deploys Hosting only. Afterwards, check that `https://rainbowgarage-v2.web.app/ota/version.json` still returns `200 OK`.
 
 **Security headers:** `firebase/firebase.json` sends `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Cross-Origin-Opener-Policy: same-origin-allow-popups` (needed for Google sign-in popups). The CSP is still `Content-Security-Policy-Report-Only`. After a deploy, sign in with email and with Google, toggle a door, and check the browser console for CSP report messages. Once it's clean, rename the header to `Content-Security-Policy` to enforce it.
 
@@ -80,3 +80,4 @@ Rules changes affect every client and device immediately. Check that the web and
 - `JAVA_HOME` must point at JDK 17 or 21 (see README "Prerequisites" for running it alongside JDK 25).
 - **Debug APK:** `./gradlew :app:assembleDebug` uses `~/.android/debug.keystore`. Each machine's debug keystore SHA-1/SHA-256 must be registered in `rainbowgarage-v2` (`npx -y firebase-tools@16.0.0 apps:android:sha:create`) or Google Sign-In fails on that build.
 - **Release APK:** `./gradlew :app:assembleRelease` requires gitignored `android/signing.properties` (copied from `android/signing.properties.example`) or `KEYSTORE_FILE` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` env vars. It also requires registering the release keystore SHA-1 the same way and refreshing `android/app/google-services.json`.
+- **Publishing the APK on the website:** `./scripts/release-android.sh [--debug] [--no-deploy]` builds the APK, stages it with `latest.json` (version, SHA-256) in `web/public/apk/`, and runs `deploy-web.sh`. The web app shows an "Android app" button to signed-in users when `/apk/latest.json` exists. Bump `versionCode` first and always sign with the same keystore.

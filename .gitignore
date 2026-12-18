@@ -28,6 +28,7 @@ firebase/public/
 **/emulators-debug.log
 web/dist/
 web/public/ota/
+web/public/apk/
 
 # Android / Gradle
 android/.gradle/

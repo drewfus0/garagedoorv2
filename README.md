@@ -115,3 +115,10 @@ cd android
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 For signed release builds, copy `android/signing.properties.example` to `android/signing.properties` (gitignored) or set `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` in CI, then run `./gradlew :app:assembleRelease`.
+
+Publish the APK on the website. Signed-in users then see an **Android app** download button in the header:
+```bash
+./scripts/release-android.sh            # release build (needs signing config)
+./scripts/release-android.sh --debug    # debug build, until a release keystore exists
+```
+It stages the APK and a SHA-256 `latest.json` in `web/public/apk/` (gitignored) and redeploys Hosting. `deploy-web.sh` keeps the live APK on later web deploys. The file is on public Hosting: the button only appears after sign-in, but anyone with the URL can download it. The app itself still requires sign-in. Bump `versionCode` before each release, and always sign with the same keystore, or Android won't install the update over the old app.
