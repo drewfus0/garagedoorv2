@@ -21,6 +21,9 @@ Project runbooks live in `.agents/skills/` (not auto-loaded by every agent, so r
 ## Release keys and pins
 - OTA images must be signed. The RSA private key lives outside the repo at `~/.garagedoor/ota_signing_private.pem`
   (or `$OTA_SIGNING_KEY`); the public half is `firmware/include/ota_signing_key.h`. Never commit the private key.
+- The Android release keystore also lives in `~/.garagedoor/` (`rainbowgarage-release.jks` + `android-signing.properties`),
+  copied to both release machines. Never create a second one: installed apps can't update across keys.
+- Android releases bump `versionCode` every time: `scripts/release-android.sh --bump`, then commit the bump.
 - `firebase-tools` is pinned to `16.0.0` everywhere (`git grep firebase-tools@`). Bump all occurrences together and
   rerun the rules tests.
 - The web `@grpc/grpc-js` npm override upgrades a vulnerable dependency of Firestore, which the app doesn't use.

@@ -79,5 +79,16 @@ Rules changes affect every client and device immediately. Check that the web and
 
 - `JAVA_HOME` must point at JDK 17 or 21 (see README "Prerequisites" for running it alongside JDK 25).
 - **Debug APK:** `./gradlew :app:assembleDebug` uses `~/.android/debug.keystore`. Each machine's debug keystore SHA-1/SHA-256 must be registered in `rainbowgarage-v2` (`npx -y firebase-tools@16.0.0 apps:android:sha:create`) or Google Sign-In fails on that build.
-- **Release APK:** `./gradlew :app:assembleRelease` requires gitignored `android/signing.properties` (copied from `android/signing.properties.example`) or `KEYSTORE_FILE` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` env vars. It also requires registering the release keystore SHA-1 the same way and refreshing `android/app/google-services.json`.
-- **Publishing the APK on the website:** `./scripts/release-android.sh [--debug] [--no-deploy]` builds the APK, stages it with `latest.json` (version, SHA-256) in `web/public/apk/`, and runs `deploy-web.sh`. The web app shows an "Android app" button to signed-in users when `/apk/latest.json` exists. Bump `versionCode` first and always sign with the same keystore.
+- **Release APK:** `./gradlew :app:assembleRelease` signs with the first of: gitignored `android/signing.properties`, `~/.garagedoor/android-signing.properties` (shared between release machines, created once by `scripts/create-android-keystore.sh`), or the `KEYSTORE_FILE` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` env vars. A relative `storeFile` resolves against the properties file's folder. The release key's SHA-1/SHA-256 must be registered in Firebase. Never create a second release key: installed apps can only update from APKs signed with the same key.
+
+## 6. Android App Release Procedure
+
+1. Pull `main` first. Both machines bump the version, so starting from a stale checkout reuses a versionCode.
+2. Bump and publish in one step:
+   ```bash
+   ./scripts/release-android.sh --bump            # or: --bump minor | major | X.Y.Z
+   ```
+   `--bump` runs `scripts/bump-android-version.sh`, which always increments `versionCode` and bumps `versionName`. The script refuses to publish if `versionCode` is not above the live `/apk/latest.json`. Without a release keystore, add `--debug`.
+3. Check `curl -fsS https://rainbowgarage-v2.web.app/apk/latest.json` shows the new version.
+4. Commit and push the bump: `git commit -m "chore(android): release vX.Y.Z" -- android/app/build.gradle.kts && git push`.
+5. Installed apps check `/apk/latest.json` at launch (`update/UpdateChecker.kt`) and offer the download. Signed-in web users see the "Android app" button.

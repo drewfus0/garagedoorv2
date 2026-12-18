@@ -116,9 +116,21 @@ cd android
 ```
 For signed release builds, copy `android/signing.properties.example` to `android/signing.properties` (gitignored) or set `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` in CI, then run `./gradlew :app:assembleRelease`.
 
-Publish the APK on the website. Signed-in users then see an **Android app** download button in the header:
+#### Release keystore (shared by both release machines)
+Create it once, on one machine:
 ```bash
-./scripts/release-android.sh            # release build (needs signing config)
-./scripts/release-android.sh --debug    # debug build, until a release keystore exists
+./scripts/create-android-keystore.sh
 ```
-It stages the APK and a SHA-256 `latest.json` in `web/public/apk/` (gitignored) and redeploys Hosting. `deploy-web.sh` keeps the live APK on later web deploys. The file is on public Hosting: the button only appears after sign-in, but anyone with the URL can download it. The app itself still requires sign-in. Bump `versionCode` before each release, and always sign with the same keystore, or Android won't install the update over the old app.
+This writes `~/.garagedoor/rainbowgarage-release.jks` and `~/.garagedoor/android-signing.properties`, next to the OTA signing key. Gradle finds them on its own. `storeFile` is a relative path, so the same folder works on Windows and Linux. Then:
+1. Register the printed SHA-1 and SHA-256 in Firebase (Project settings → Your apps → Android → Add fingerprint), or run `npx -y firebase-tools@16.0.0 apps:android:sha:create <APP_ID> <SHA>`. Then re-download `google-services.json` on both machines.
+2. Copy `~/.garagedoor/` to the other machine over a channel you trust, for example `scp -r ~/.garagedoor fedora-host:~/` and then `chmod 700 ~/.garagedoor && chmod 600 ~/.garagedoor/*` there. A password-manager file attachment or an encrypted USB stick also works.
+3. Keep an offline backup. If you lose the key, installed apps can't take updates: everyone has to uninstall and reinstall.
+
+#### Publishing the APK and in-app updates
+```bash
+./scripts/release-android.sh --bump            # patch bump + release build + deploy
+./scripts/release-android.sh --bump minor      # or major, or an explicit X.Y.Z
+./scripts/release-android.sh --debug           # debug build, until a release keystore exists
+./scripts/bump-android-version.sh [patch|minor|major|X.Y.Z|--code-only]   # bump only
+```
+The release script stages the APK and a SHA-256 `latest.json` in `web/public/apk/` (gitignored) and redeploys Hosting. It refuses to publish unless `versionCode` is higher than the live one. Commit and push the bump afterwards so the other machine starts from it. Signed-in web users see an **Android app** download button. The app checks `/apk/latest.json` at launch and offers newer versions. `deploy-web.sh` keeps the live APK on later web deploys. The APK is on public Hosting: the button only appears after sign-in, but anyone with the URL can download it. The app itself still requires sign-in.
