@@ -91,11 +91,7 @@ void ConfigStore::applyDefaultsAndBootstrap() {
     }
 
     if (config_.localSecret.length() != HMAC_SECRET_HEX_LEN) {
-        uint8_t raw[HMAC_SECRET_BYTES];
-        fillRandomBytes(raw, sizeof(raw));
-        char hex[HMAC_SECRET_HEX_LEN + 1];
-        hmac_bytes_to_hex(raw, sizeof(raw), hex);
-        config_.localSecret = String(hex);
+        config_.localSecret = newLocalSecret();
         changed = true;
     }
 
@@ -303,20 +299,49 @@ bool ConfigStore::save() {
     return true;
 }
 
-bool ConfigStore::rotateLocalSecret() {
+String ConfigStore::newLocalSecret() {
     uint8_t raw[HMAC_SECRET_BYTES];
     fillRandomBytes(raw, sizeof(raw));
     char hex[HMAC_SECRET_HEX_LEN + 1];
     hmac_bytes_to_hex(raw, sizeof(raw), hex);
     memset(raw, 0, sizeof(raw));
+    return String(hex);
+}
 
+bool ConfigStore::rotateLocalSecret() {
     String previous = config_.localSecret;
-    config_.localSecret = String(hex);
+    config_.localSecret = newLocalSecret();
     if (!save()) {
         config_.localSecret = previous;
         return false;
     }
     return true;
+}
+
+bool ConfigStore::isEnrolled() const {
+    const FirebaseConfig &fb = config_.firebase;
+    return !fb.apiKey.isEmpty() && !fb.databaseUrl.isEmpty() && !fb.email.isEmpty() && !fb.password.isEmpty();
+}
+
+bool ConfigStore::factoryReset(bool keepWifi) {
+    if (!mounted_) {
+        return false;
+    }
+    if (keepWifi) {
+        DeviceConfig before = config_;
+        config_.firebase = FirebaseConfig();
+        config_.localSecret = newLocalSecret();
+        return saveOrRollback(before);
+    }
+
+    bool ok = true;
+    for (const char *path : {CONFIG_PATH, CONFIG_TMP_PATH, CONFIG_BAK_PATH, CONFIG_CORRUPT_PATH, LAST_CMD_PATH}) {
+        if (LittleFS.exists(path) && !LittleFS.remove(path)) {
+            Serial.printf("[config] Factory reset could not delete %s\n", path);
+            ok = false;
+        }
+    }
+    return ok;
 }
 
 bool ConfigStore::saveLastHandledCommandId(const String &cmdId) {

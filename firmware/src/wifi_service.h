@@ -20,6 +20,13 @@ public:
     // Schedules a fresh STA connection attempt (e.g. after saving a WiFi network).
     void requestReconnect();
 
+    // While true (the device has no Firebase login), the setup AP also runs next to the home WiFi, so
+    // a device that was reset with "keep WiFi" (or whose enrollment was abandoned) can be adopted
+    // again. An enrolled device only runs the AP in AP fallback, as before.
+    void setSetupApWanted(bool wanted) { setupApWanted_ = wanted; }
+    // True while the setup AP (GarageDoor-<id>, 192.168.4.1) is up, in AP fallback or next to STA.
+    bool isSetupApActive() const { return apUp_; }
+
     bool isApMode() const { return mode_ == WifiModeState::AP_FALLBACK; }
     bool isStaConnected() const { return mode_ == WifiModeState::CONNECTED_STA; }
     WifiModeState state() const { return mode_; }
@@ -35,6 +42,9 @@ private:
     void startNextStaAttempt(uint32_t nowMs);
     void enterApFallback(uint32_t nowMs);
     void exitApFallback();
+    bool startSetupAp();
+    void stopSetupAp();
+    void reconcileSetupAp();
     void startMdns();
     void stopMdns();
     bool tryApRescueScan(uint32_t nowMs);
@@ -50,6 +60,8 @@ private:
     uint32_t staLostSinceMs_ = 0;
     bool mdnsRunning_ = false;
     bool reconnectRequested_ = false;
+    bool setupApWanted_ = false;
+    bool apUp_ = false;
     uint32_t reconnectRequestedAtMs_ = 0;
 };
 

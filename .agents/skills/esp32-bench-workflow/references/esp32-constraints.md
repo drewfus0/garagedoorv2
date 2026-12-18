@@ -10,7 +10,9 @@ Reference notes for the LOLIN D32 PRO v2.0.0 (`lolin_d32_pro`) firmware. Wiring 
 | **Garage Relay** (AQY212EH via 330 ohm) | `GPIO26` | `OUTPUT` | Idle `LOW`. Non-blocking `300 ms` `HIGH` pulse + `300 ms` `LOW` cooldown (`RELAY_DEFAULT_PULSE_MS`, `RELAY_DEFAULT_COOLDOWN_MS`). |
 | **Door Reed Sensor** | `GPIO4` | `INPUT_PULLUP` | `50 ms` software debounce (board also has a 10k pull-up). Default `HIGH` = `closed`, `LOW` = `open` (configurable via `sensorInverted`). |
 | **Status LED** | `GPIO5` | `OUTPUT` | Onboard `LED_BUILTIN` (active `LOW`). Double-blink in AP mode, fast blink connecting STA, heartbeat flash when connected. |
+| **Reset touch pad** | `GPIO13` | touch `T4` | Sampled every 50 ms (skipped while the relay is energized). Hold 3 s: reset, keep WiFi; 10 s: reset all; > 30 s: ignored. Acts on release, then `ESP.restart()`. LED solid / fast blink / off while held. |
 
+- `touch_pad_init` is an ESP-IDF driver symbol; the reset helpers are named `reset_pad_*` to avoid a link clash.
 - `GPIO26` is not a strapping pin and is never driven during reset or by the boot ROM.
 - `setup()` executes `digitalWrite(PIN_GARAGE_RELAY, LOW)` before `pinMode(PIN_GARAGE_RELAY, OUTPUT)`.
 - Never move the relay to a strapping pin (`0/2/5/12/15`) or `GPIO16/17` (PSRAM). `GPIO5` toggles during boot.

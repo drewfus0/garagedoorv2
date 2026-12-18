@@ -21,6 +21,7 @@ only the D32 PRO; ESP8266 support was removed.
 | **Garage Relay** | `GPIO26` | `26` (DAC_2) | `OUTPUT` | Idle `LOW`. Pulse `HIGH` for `300 ms`, then `LOW` (momentary contact across the opener's wall-button terminals). |
 | **Door Reed Sensor** | `GPIO4` | `4` | `INPUT_PULLUP` | 50 ms software debounce. Default: `HIGH` = **Closed**, `LOW` = **Open** (configurable via `sensorInverted`). Reed switch to `GND`. |
 | **Status LED** | `GPIO5` | onboard | `OUTPUT` | Onboard blue `LED_BUILTIN`, active `LOW`. Blink patterns for AP, WiFi and OTA. |
+| **Reset touch pad** | `GPIO13` | `13` | touch `T4` | Bare wire, screw head or copper pad (no pull-up, nothing else on the pin). Hold 3 s: reset, keep WiFi. Hold 10 s: reset everything. Acts on release. |
 
 ### Relay: Panasonic AQY212EH PhotoMOS
 
@@ -30,6 +31,17 @@ only the D32 PRO; ESP8266 support was removed.
   (3.3 V - 1.2 V) / 330 ohm = ~6 mA, comfortably above the ~3 mA maximum operate current and well inside the GPIO's
   drive limit.
 - Output pins 3/4 go across the opener's wall-button terminals (no polarity for low-voltage DC/AC button circuits).
+
+### Factory-reset touch pad
+
+The board has no BOOT button, so factory reset uses the ESP32's capacitive touch sensing. Touch channels are on
+GPIO0/2/4/12/13/14/15/27/32/33; GPIO13 (`T4`) is the only one that is not a strapping pin, not the door sensor, and
+not on the TFT connector. Touch sensing only reports "touched now"; the firmware samples it every 50 ms and times
+the hold itself (`firmware/src/factory_reset.c`), tracking the untouched baseline so slow drift isn't a touch.
+A touch is a reading under 66 % of that baseline. With nothing connected to GPIO13 it never triggers.
+
+Keep the lead short (under ~20 cm) and inside the enclosure, so a reset needs someone at the board. Full behaviour
+is in `docs/API_SPEC.md` ("Factory Reset").
 
 ### Pin choices on this board
 
@@ -61,3 +73,5 @@ opener:
 - [ ] **Reed switch open/closed transition:** Updates `/api/v1/status` and Firebase `state/door` within 1 second.
 - [ ] **OTA with corrupted/mismatched SHA-256 binary:** Aborted cleanly without rebooting.
 - [ ] **OTA with an unsigned or wrongly signed image:** `signature_invalid`, no reboot, still running the old version.
+- [ ] **Touch pad tap (< 3 s):** nothing happens. **Hold 3 s:** LED solid; on release the device reboots unenrolled, rejoins the home WiFi, and also shows `GarageDoor-<deviceId>`. **Hold 10 s:** LED fast blinks; on release it reboots into AP setup mode with no WiFi saved. **Hold > 30 s:** LED off; release does nothing. Relay never pulses.
+- [ ] **Unenrolled on home WiFi:** `/api/v1/setup/secret` returns `403` from the home LAN and the secret from the setup network; enrolling again stops the setup network.

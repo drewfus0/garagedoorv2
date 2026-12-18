@@ -103,31 +103,64 @@ void WifiService::stopMdns() {
 }
 
 void WifiService::exitApFallback() {
-    dnsServer_.stop();
-    WiFi.softAPdisconnect(true);
+    if (setupApWanted_ && apUp_) {
+        // Unenrolled: keep the setup AP (and any phone on it) up while STA connects.
+        WiFi.mode(WIFI_AP_STA);
+        return;
+    }
+    stopSetupAp();
     WiFi.mode(WIFI_STA);
 }
 
-void WifiService::enterApFallback(uint32_t nowMs) {
-    stopMdns();
-    WiFi.disconnect(false);
-    WiFi.mode(WIFI_AP);
-
+// Starts the WPA2 setup AP and its captive DNS in the current WiFi mode (AP or AP+STA).
+bool WifiService::startSetupAp() {
     IPAddress apIp(192, 168, 4, 1);
     IPAddress subnet(255, 255, 255, 0);
     WiFi.softAPConfig(apIp, apIp, subnet);
 
     String ssid = apSsid();
     String pass = store_->config().apPassword;
-    bool ok = WiFi.softAP(ssid.c_str(), pass.c_str());
-    if (ok) {
-        dnsServer_.start(DNS_PORT, "*", apIp);
-        Serial.printf("[wifi] AP fallback active: SSID=%s IP=%s\n",
-                      ssid.c_str(),
-                      WiFi.softAPIP().toString().c_str());
-    } else {
+    if (!WiFi.softAP(ssid.c_str(), pass.c_str())) {
         Serial.println(F("[wifi] Failed to start SoftAP"));
+        apUp_ = false;
+        return false;
     }
+    dnsServer_.start(DNS_PORT, "*", apIp);
+    apUp_ = true;
+    Serial.printf("[wifi] Setup AP active: SSID=%s IP=%s\n", ssid.c_str(), WiFi.softAPIP().toString().c_str());
+    return true;
+}
+
+void WifiService::stopSetupAp() {
+    if (!apUp_) {
+        return;
+    }
+    dnsServer_.stop();
+    WiFi.softAPdisconnect(true);
+    apUp_ = false;
+    Serial.println(F("[wifi] Setup AP stopped"));
+}
+
+// Outside AP fallback, runs the setup AP next to STA exactly while the device is unenrolled.
+void WifiService::reconcileSetupAp() {
+    if (mode_ == WifiModeState::AP_FALLBACK) {
+        return;
+    }
+    if (setupApWanted_ && !apUp_) {
+        WiFi.mode(WIFI_AP_STA);
+        startSetupAp();
+    } else if (!setupApWanted_ && apUp_) {
+        stopSetupAp();
+        WiFi.mode(WIFI_STA);
+    }
+}
+
+void WifiService::enterApFallback(uint32_t nowMs) {
+    stopMdns();
+    WiFi.disconnect(false);
+    apUp_ = false;
+    WiFi.mode(WIFI_AP);
+    startSetupAp();
 
     mode_ = WifiModeState::AP_FALLBACK;
     lastRescueScanMs_ = nowMs;
@@ -144,7 +177,7 @@ void WifiService::startNextStaAttempt(uint32_t nowMs) {
 
         if (mode_ == WifiModeState::AP_FALLBACK) {
             exitApFallback();
-        } else {
+        } else if (!apUp_) {
             WiFi.mode(WIFI_STA);
         }
 
@@ -215,6 +248,11 @@ void WifiService::loop(bool deferBlockingScans) {
             startNextStaAttempt(nowMs);
             return;
         }
+    }
+
+    reconcileSetupAp();
+    if (apUp_ && mode_ != WifiModeState::AP_FALLBACK) {
+        dnsServer_.processNextRequest();
     }
 
     switch (mode_) {

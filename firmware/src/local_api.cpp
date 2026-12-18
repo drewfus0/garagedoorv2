@@ -318,21 +318,28 @@ void LocalApi::handleInfo() {
 }
 
 bool LocalApi::isEnrolled() const {
-    const FirebaseConfig &fb = store_->config().firebase;
-    return !fb.apiKey.isEmpty() && !fb.databaseUrl.isEmpty() && !fb.email.isEmpty() && !fb.password.isEmpty();
+    return store_->isEnrolled();
 }
 
+// True when this request arrived on the setup network's interface. The setup AP can now run next to
+// the home WiFi (while unenrolled), so the check is the local address the connection was accepted
+// on, not the client's subnet: a home LAN that also uses 192.168.4.0/24 must not count as setup.
 bool LocalApi::clientOnSetupAp() {
-    IPAddress client = server_.client().remoteIP();
+    if (!wifi_->isSetupApActive()) {
+        return false;
+    }
     IPAddress ap = WiFi.softAPIP();
-    return client[0] == ap[0] && client[1] == ap[1] && client[2] == ap[2];
+    if (server_.client().localIP() != ap) {
+        return false;
+    }
+    return WiFi.status() != WL_CONNECTED || WiFi.localIP() != ap;
 }
 
 // Trust on first use: an unenrolled device hands its LAN secret to clients that joined its own
 // WPA2 setup network (whose password is derived from the private FACTORY_AP_SALT). Once the device
 // has a Firebase login it never reveals the secret here again, and never over the home LAN.
 void LocalApi::handleSetupSecret() {
-    if (!wifi_->isApMode() || !clientOnSetupAp() || isEnrolled()) {
+    if (!clientOnSetupAp() || isEnrolled()) {
         sendError(403, "not_in_setup", "The secret is only shown to setup-network clients of an unenrolled device");
         return;
     }
@@ -649,9 +656,9 @@ void LocalApi::handleOtaUpdate() {
 }
 
 void LocalApi::handleNotFound() {
-    if (wifi_->isApMode() && !server_.uri().startsWith(F("/api/"))) {
-        // Captive portal redirect to AP root setup page.
-        server_.sendHeader(F("Location"), String(F("http://")) + wifi_->currentIp() + F("/"), true);
+    if (clientOnSetupAp() && !server_.uri().startsWith(F("/api/"))) {
+        // Captive portal redirect to the setup page for clients on the setup network.
+        server_.sendHeader(F("Location"), String(F("http://")) + WiFi.softAPIP().toString() + F("/"), true);
         server_.send(302, F("text/plain"), F(""));
         return;
     }

@@ -4,6 +4,7 @@
 #include "cloud_client.h"
 #include "config_store.h"
 #include "door_sensor.h"
+#include "factory_reset.h"
 #include "local_api.h"
 #include "ota_updater.h"
 #include "pins.h"
@@ -20,7 +21,12 @@ CloudClient gCloud;
 OtaUpdater gOta;
 RelayController gRelay;
 DoorSensor gDoorSensor;
+FactoryResetButton gResetButton;
+ResetTouchPad gResetPad;
+uint32_t gLastTouchSampleMs = 0;
 bool gLastRelayState = false;
+
+constexpr uint32_t TOUCH_SAMPLE_INTERVAL_MS = 50U;
 
 void syncRelayOutput(uint32_t nowMs) {
     bool energize = relay_controller_tick(&gRelay, nowMs);
@@ -38,6 +44,22 @@ void updateStatusLed(uint32_t nowMs) {
     if (relay_controller_is_energized(&gRelay)) {
         digitalWrite(PIN_STATUS_LED, STATUS_LED_ON);
         return;
+    }
+
+    // Factory-reset hold feedback: solid = release to reset and keep WiFi, fast blink = release to
+    // reset everything, off = held too long (releasing does nothing).
+    switch (factory_reset_stage(&gResetButton, nowMs)) {
+        case FACTORY_RESET_STAGE_KEEP_WIFI:
+            digitalWrite(PIN_STATUS_LED, STATUS_LED_ON);
+            return;
+        case FACTORY_RESET_STAGE_ALL:
+            digitalWrite(PIN_STATUS_LED, ((nowMs / 100U) % 2U) == 0U ? STATUS_LED_ON : STATUS_LED_OFF);
+            return;
+        case FACTORY_RESET_STAGE_STUCK:
+            digitalWrite(PIN_STATUS_LED, STATUS_LED_OFF);
+            return;
+        default:
+            break;
     }
 
     if (gWifi.isApMode()) {
@@ -59,6 +81,38 @@ void updateStatusLed(uint32_t nowMs) {
     uint32_t phase = nowMs % 5000U;
     bool on = (phase < 60U) || (gCloud.isConnected() && phase >= 160U && phase < 220U);
     digitalWrite(PIN_STATUS_LED, on ? STATUS_LED_ON : STATUS_LED_OFF);
+}
+
+// Samples the reset touch pad and, when a hold ends, resets and reboots. Never runs while the relay
+// is energized: touchRead() is short, but nothing extra happens during a pulse.
+void serviceFactoryReset(uint32_t nowMs) {
+    if (relay_controller_is_energized(&gRelay) ||
+        (uint32_t)(nowMs - gLastTouchSampleMs) < TOUCH_SAMPLE_INTERVAL_MS) {
+        return;
+    }
+    gLastTouchSampleMs = nowMs;
+    bool touched = reset_pad_update(&gResetPad, touchRead(PIN_RESET_TOUCH));
+    FactoryResetAction action = factory_reset_update(&gResetButton, touched, nowMs);
+    if (action == FACTORY_RESET_NONE) {
+        return;
+    }
+
+    bool keepWifi = (action == FACTORY_RESET_KEEP_WIFI);
+    Serial.printf("[reset] Factory reset requested (%s)\n", keepWifi ? "keep WiFi" : "everything");
+    digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
+    gCloud.stop();
+    if (!gConfigStore.factoryReset(keepWifi)) {
+        Serial.println(F("[reset] Factory reset failed to save; not rebooting"));
+        if (keepWifi) {
+            gCloud.resume();
+            return;
+        }
+        // Some files may be gone; reboot anyway so load() falls back to whatever is left.
+    }
+    Serial.println(F("[reset] Factory reset done; restarting"));
+    Serial.flush();
+    delay(100);
+    ESP.restart();
 }
 
 void runVerifiedOta() {
@@ -98,6 +152,12 @@ void setup() {
     const DeviceConfig &cfg = gConfigStore.config();
 
     door_sensor_init(&gDoorSensor, DOOR_SENSOR_DEFAULT_DEBOUNCE_MS, cfg.sensorInverted);
+    factory_reset_init(&gResetButton,
+                       FACTORY_RESET_KEEP_WIFI_MS,
+                       FACTORY_RESET_ALL_MS,
+                       FACTORY_RESET_MAX_HOLD_MS,
+                       FACTORY_RESET_RELEASE_MS);
+    reset_pad_init(&gResetPad);
 
     Serial.printf("[boot] deviceId=%s name='%s' sensorInverted=%s\n",
                   cfg.deviceId.c_str(),
@@ -138,7 +198,9 @@ void loop() {
         gCloud.onDoorStateChanged();
     }
 
-    // 3. WiFi STA / AP fallback + mDNS (defer blocking rescue scans while relay is pulsing).
+    // 3. WiFi STA / AP fallback + mDNS (defer blocking rescue scans while relay is pulsing). The setup
+    //    AP also runs next to STA while the device has no Firebase login.
+    gWifi.setSetupApWanted(!gConfigStore.isEnrolled());
     gWifi.loop(relay_controller_is_energized(&gRelay));
 
     // 4. Local HMAC-authenticated JSON REST API.
@@ -185,6 +247,9 @@ void loop() {
         ESP.restart();
     }
 
-    // 8. Status LED feedback.
+    // 8. Factory-reset touch pad (acts on release; reboots after a reset).
+    serviceFactoryReset(millis());
+
+    // 9. Status LED feedback.
     updateStatusLed(nowMs);
 }

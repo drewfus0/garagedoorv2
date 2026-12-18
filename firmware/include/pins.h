@@ -20,6 +20,11 @@
 // which is harmless here (it flickers during boot).
 #define PIN_STATUS_LED   5   // LED_BUILTIN, active LOW
 
+// Factory-reset touch pad: a bare wire or metal pad on GPIO13 (touch channel T4). The board has no
+// BOOT button, and GPIO13 is not a strapping pin and not on the TFT connector. Hold 3 s: reset and
+// keep WiFi; hold 10 s: reset everything (see factory_reset.h). Nothing attached = never triggers.
+#define PIN_RESET_TOUCH  13  // touchRead(), capacitive
+
 #define RELAY_ACTIVE_LEVEL   HIGH
 #define RELAY_INACTIVE_LEVEL LOW
 

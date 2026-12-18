@@ -42,6 +42,14 @@ public:
     // Generates a new random localSecret and persists it. On save failure the previous secret is
     // restored in memory so the device never runs with a secret that is not on flash.
     bool rotateLocalSecret();
+    // Factory reset from the touch pad. keepWifi = true forgets the Firebase login and the LAN secret
+    // (a new one is generated) but keeps WiFi networks, name and sensor polarity, so the device stays
+    // on the home network, unenrolled, with its setup network up. keepWifi = false deletes every
+    // config file; the next boot starts from defaults. Either way the caller reboots right after.
+    // Note: on boot, empty values are refilled from the BOOTSTRAP_* values in secrets.h (bench builds).
+    bool factoryReset(bool keepWifi);
+    // True once the device has a complete Firebase login (the enrollment step has run).
+    bool isEnrolled() const;
 
     DeviceConfig &config() { return config_; }
     const DeviceConfig &config() const { return config_; }
@@ -60,6 +68,7 @@ private:
     // save(); on failure restores `before` so memory never diverges from flash.
     bool saveOrRollback(const DeviceConfig &before);
     void applyDefaultsAndBootstrap();
+    static String newLocalSecret();
 
     DeviceConfig config_;
     bool mounted_ = false;

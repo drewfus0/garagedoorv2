@@ -3,6 +3,7 @@
 
 #include "command_guard.h"
 #include "door_sensor.h"
+#include "factory_reset.h"
 #include "hmac_auth.h"
 #include "relay_controller.h"
 
@@ -404,6 +405,88 @@ static void test_ota_semver_and_manifest_validation(void) {
         "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
 }
 
+static FactoryResetButton make_reset_button(void) {
+    FactoryResetButton b;
+    factory_reset_init(&b, FACTORY_RESET_KEEP_WIFI_MS, FACTORY_RESET_ALL_MS, FACTORY_RESET_MAX_HOLD_MS,
+                       FACTORY_RESET_RELEASE_MS);
+    return b;
+}
+
+// Holds the pad from `start` to `end` (inclusive) in 50 ms samples, then releases; returns the action.
+static FactoryResetAction hold_and_release(FactoryResetButton *b, uint32_t start, uint32_t end) {
+    FactoryResetAction action = FACTORY_RESET_NONE;
+    for (uint32_t t = start; (uint32_t)(t - start) <= (uint32_t)(end - start); t += 50U) {
+        TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, factory_reset_update(b, true, t));
+    }
+    for (uint32_t t = end + 50U; (uint32_t)(t - end) <= 1000U; t += 50U) {
+        FactoryResetAction a = factory_reset_update(b, false, t);
+        if (a != FACTORY_RESET_NONE) {
+            TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, action);  // fires once
+            action = a;
+        }
+    }
+    return action;
+}
+
+void test_factory_reset_hold_durations(void) {
+    FactoryResetButton b = make_reset_button();
+    TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, hold_and_release(&b, 1000U, 1000U + 2950U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_KEEP_WIFI, hold_and_release(&b, 10000U, 10000U + 3000U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_KEEP_WIFI, hold_and_release(&b, 20000U, 20000U + 9950U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_ALL, hold_and_release(&b, 40000U, 40000U + 10000U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_ALL, hold_and_release(&b, 60000U, 60000U + 30000U));
+    // A stuck pad (or a wet one) never resets anything.
+    TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, hold_and_release(&b, 100000U, 100000U + 30050U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, hold_and_release(&b, 200000U, 200000U + 600000U));
+    // Wraps around millis() cleanly.
+    TEST_ASSERT_EQUAL(FACTORY_RESET_KEEP_WIFI, hold_and_release(&b, 0xFFFFF000U, 0xFFFFF000U + 4000U));
+}
+
+void test_factory_reset_stage_feedback_and_dropouts(void) {
+    FactoryResetButton b = make_reset_button();
+    TEST_ASSERT_EQUAL(FACTORY_RESET_STAGE_IDLE, factory_reset_stage(&b, 0U));
+    factory_reset_update(&b, true, 0U);
+    TEST_ASSERT_EQUAL(FACTORY_RESET_STAGE_IDLE, factory_reset_stage(&b, 2999U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_STAGE_KEEP_WIFI, factory_reset_stage(&b, 3000U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_STAGE_ALL, factory_reset_stage(&b, 10000U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_STAGE_STUCK, factory_reset_stage(&b, 30001U));
+
+    // A 100 ms dropout mid-hold does not end it; the hold keeps counting from the first touch.
+    b = make_reset_button();
+    factory_reset_update(&b, true, 0U);
+    factory_reset_update(&b, true, 1500U);
+    TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, factory_reset_update(&b, false, 1600U));
+    factory_reset_update(&b, true, 1600U);
+    factory_reset_update(&b, true, 3200U);
+    TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, factory_reset_update(&b, false, 3300U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_KEEP_WIFI, factory_reset_update(&b, false, 3350U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_STAGE_IDLE, factory_reset_stage(&b, 3400U));
+
+    // Short taps do nothing.
+    TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, factory_reset_update(&b, true, 5000U));
+    TEST_ASSERT_EQUAL(FACTORY_RESET_NONE, factory_reset_update(&b, false, 5300U));
+}
+
+void test_reset_pad_threshold_and_baseline_drift(void) {
+    ResetTouchPad pad;
+    reset_pad_init(&pad);
+    TEST_ASSERT_FALSE(reset_pad_update(&pad, 60U));  // first sample sets the baseline
+    TEST_ASSERT_FALSE(reset_pad_update(&pad, 0U));   // read error is never a touch
+    TEST_ASSERT_FALSE(reset_pad_update(&pad, 41U));  // 68% of baseline
+    TEST_ASSERT_TRUE(reset_pad_update(&pad, 30U));   // 50% of baseline
+    // A long touch does not drag the baseline down.
+    for (int i = 0; i < 500; ++i) {
+        TEST_ASSERT_TRUE(reset_pad_update(&pad, 20U));
+    }
+    TEST_ASSERT_TRUE(pad.baseline >= 58U);
+    // Slow upward drift while untouched is followed.
+    for (int i = 0; i < 500; ++i) {
+        reset_pad_update(&pad, 90U);
+    }
+    TEST_ASSERT_TRUE(pad.baseline >= 88U);
+    TEST_ASSERT_TRUE(reset_pad_update(&pad, 50U));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_relay_starts_deenergized_and_pulses_300ms);
@@ -421,5 +504,8 @@ int main(void) {
     RUN_TEST(test_command_guard_accepts_fresh_and_rejects_replay_and_stale);
     RUN_TEST(test_command_guard_parses_rotate_secret);
     RUN_TEST(test_ota_semver_and_manifest_validation);
+    RUN_TEST(test_factory_reset_hold_durations);
+    RUN_TEST(test_factory_reset_stage_feedback_and_dropouts);
+    RUN_TEST(test_reset_pad_threshold_and_baseline_drift);
     return UNITY_END();
 }
