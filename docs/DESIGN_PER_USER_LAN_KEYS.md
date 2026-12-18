@@ -1,6 +1,6 @@
 # Per-user LAN keys and self-service adoption
 
-Design doc, 2026-12-18. Living copy: <https://claude.ai/artifact/FmMWcnEMqmVVJtXuFGzAJA>. Status: phase 1 in progress.
+Design doc, 2026-12-18. Living copy: <https://claude.ai/artifact/FmMWcnEMqmVVJtXuFGzAJA>. Status: phase 1 done (firmware 2.1.0-alpha.8, Android 2.0.8, rules deployed); phase 2 next.
 
 ## Summary
 
@@ -188,10 +188,12 @@ The gains come mostly from Proposal A; the main cost is that the `lanGrants` mir
 
 Ship in four phases, each releasable alone; the quick wins in phase 1 don't depend on the redesign.
 
-1. **Quick wins (in progress).** Add the factory-reset touch pad, the `deviceOwners` rule refusing a second uid for a mapped deviceId, and an automatic `rotate_secret` when enrollment completes. Level checks on the LAN API have to wait for phase 2: a shared secret carries no identity, so the device can't tell an `ota_reboot` caller from an admin.
+1. **Quick wins (done 2026-12-18).** Add the factory-reset touch pad, the `deviceOwners` rule refusing a second uid for a mapped deviceId, and an automatic `rotate_secret` when enrollment completes. Level checks on the LAN API have to wait for phase 2: a shared secret carries no identity, so the device can't tell an `ota_reboot` caller from an admin.
 2. **Per-user keys alongside `localSecret`.** Add `lanGrants`, `lanKeys`, the `X-User` header and level checks, and bump `apiVersion` to 2 in `/info`. The device accepts both schemes. Clients prefer the user key when the device reports API 2.
 3. **Self-registering adoption.** Add invites, pending records, the proof check, and the captive-portal WiFi page. Keep the current Android flow as a fallback until the new one has been bench-tested.
 4. **Remove `localSecret`.** Once user keys are confirmed working on the bench device, drop the shared secret, its rules node, `rotate_secret`, and the rotation code in `web/src/users.ts` and `SecretRotation.kt`.
+
+Phase 1 was verified on the bench device: OTA to 2.1.0-alpha.8, a 3 s touch-pad reset (device came back unenrolled on the home WiFi), re-enrollment from Android 2.0.8 (the old account's mapping was replaced atomically and `deviceOwners` updated), and `rotate_secret` acknowledged as `secret_rotated`. The 10 s full reset has not been bench-tested yet.
 
 Each phase follows the usual release path: native tests, rules tests on the emulator, `scripts/verify-all.sh`, then a signed firmware release with a version bump.
 
