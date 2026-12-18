@@ -75,6 +75,31 @@
       }
     },
 
+    "adoptionInvites": {
+      ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+      "$deviceId": {
+        ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') && $deviceId.matches(/^[0-9a-f]{6}$/)",
+        ".validate": "newData.hasChildren(['expiresAtMs', 'createdBy'])",
+        "expiresAtMs": { ".validate": "newData.isNumber() && newData.val() > now && newData.val() <= now + 86400000" },
+        "createdBy": { ".validate": "newData.val() === auth.uid" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "pendingAdoptions": {
+      ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+      "$deviceId": {
+        ".write": "auth != null && ((!data.exists() && newData.exists() && root.child('adoptionInvites').child($deviceId).child('expiresAtMs').val() > now && !root.child('accessControl/devices').child(auth.uid).exists()) || ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') && !newData.exists()))",
+        ".validate": "newData.hasChildren(['uid', 'proof', 'createdAtMs'])",
+        "uid": { ".validate": "newData.val() === auth.uid" },
+        "proof": { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{64}$/)" },
+        "createdAtMs": { ".validate": "newData.val() === now" },
+        "ip": { ".validate": "newData.isString() && newData.val().length <= 45" },
+        "firmwareVersion": { ".validate": "newData.isString() && newData.val().length <= 32" },
+        "$other": { ".validate": false }
+      }
+    },
+
     "deviceDirectory": {
       ".read": "auth != null",
       "$deviceId": {

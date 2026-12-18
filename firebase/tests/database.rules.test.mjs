@@ -1001,3 +1001,86 @@ describe("Per-user LAN keys (key requests, keys, device grant checks)", () => {
     await assertFails(set(ref(device, `/devices/${DEVICE_A_ID}/localToggle`), { ...entry, uid: 7 }));
   });
 });
+
+describe("Self-registering adoption (invites and pending records)", () => {
+  const ID = "9cba9d";
+  const SELF = "device-self-registered";
+  const PROOF = "f".repeat(64);
+  const invite = (uid, ms = 3600000) => ({ expiresAtMs: Date.now() + ms, createdBy: uid });
+  const pending = (uid) => ({ uid, proof: PROOF, createdAtMs: serverTimestamp(), ip: "192.168.1.130", firmwareVersion: "2.1.0" });
+
+  it("only admins can open, read and close an invite, for at most 24 hours", async () => {
+    const admin = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertSucceeds(set(ref(admin, `/adoptionInvites/${ID}`), invite(STRUCTURED_ADMIN_UID)));
+    await assertSucceeds(get(ref(admin, "/adoptionInvites")));
+    await assertFails(set(ref(admin, `/adoptionInvites/${ID}`), invite(STRUCTURED_ADMIN_UID, 25 * 3600000)));
+    await assertFails(set(ref(admin, `/adoptionInvites/${ID}`), invite(STRUCTURED_ADMIN_UID, -1000)));
+    await assertFails(set(ref(admin, `/adoptionInvites/${ID}`), invite(USER_UID)));
+    await assertFails(set(ref(admin, `/adoptionInvites/ABCDEF`), invite(STRUCTURED_ADMIN_UID)));
+    await assertFails(set(ref(admin, `/adoptionInvites/${ID}`), { ...invite(STRUCTURED_ADMIN_UID), note: "x" }));
+    for (const uid of [MANAGER_UID, TOGGLE_MEMBER_UID, UNAUTHORIZED_UID, DEVICE_A_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, `/adoptionInvites/${ID}`), invite(uid)));
+      await assertFails(get(ref(db, "/adoptionInvites")));
+    }
+    await assertSucceeds(remove(ref(admin, `/adoptionInvites/${ID}`)));
+  });
+
+  it("a fresh account can post a pending record only while an invite is open", async () => {
+    const device = testEnv.authenticatedContext(SELF).database();
+    await assertFails(set(ref(device, `/pendingAdoptions/${ID}`), pending(SELF)));
+    const admin = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(set(ref(admin, `/adoptionInvites/${ID}`), invite(USER_UID)));
+    await assertFails(set(ref(device, `/pendingAdoptions/${ID}`), pending("someone-else")));
+    await assertFails(set(ref(device, `/pendingAdoptions/${ID}`), { ...pending(SELF), proof: "nothex" }));
+    await assertFails(set(ref(device, `/pendingAdoptions/${ID}`), { ...pending(SELF), createdAtMs: 1 }));
+    await assertFails(set(ref(device, `/pendingAdoptions/${ID}`), { ...pending(SELF), extra: true }));
+    await assertSucceeds(set(ref(device, `/pendingAdoptions/${ID}`), pending(SELF)));
+    // Create-only: neither the device nor anyone else can overwrite or delete it.
+    await assertFails(set(ref(device, `/pendingAdoptions/${ID}`), pending(SELF)));
+    await assertFails(remove(ref(device, `/pendingAdoptions/${ID}`)));
+    const other = testEnv.authenticatedContext("another-fresh-account").database();
+    await assertFails(set(ref(other, `/pendingAdoptions/${ID}`), pending("another-fresh-account")));
+    await assertFails(get(ref(device, "/pendingAdoptions")));
+  });
+
+  it("an already-mapped device account cannot post, and an expired invite admits nobody", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await set(ref(context.database(), `/adoptionInvites/${ID}`), { expiresAtMs: Date.now() - 1000, createdBy: USER_UID });
+      await set(ref(context.database(), `/adoptionInvites/abcdef`), { expiresAtMs: Date.now() + 60000, createdBy: USER_UID });
+    });
+    const fresh = testEnv.authenticatedContext(SELF).database();
+    await assertFails(set(ref(fresh, `/pendingAdoptions/${ID}`), pending(SELF)));
+    const mapped = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertFails(set(ref(mapped, `/pendingAdoptions/abcdef`), pending(DEVICE_A_UID)));
+  });
+
+  it("an admin approves in one update: mapping, owner, directory, invite and record", async () => {
+    const admin = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(set(ref(admin, `/adoptionInvites/${ID}`), invite(USER_UID)));
+    const device = testEnv.authenticatedContext(SELF).database();
+    await assertSucceeds(set(ref(device, `/pendingAdoptions/${ID}`), pending(SELF)));
+    await assertSucceeds(get(ref(admin, "/pendingAdoptions")));
+    // Before approval the device cannot read its subtree; after, it can.
+    await assertFails(get(ref(device, `/devices/${ID}/meta`)));
+    await assertSucceeds(
+      update(ref(admin), {
+        [`accessControl/devices/${SELF}`]: ID,
+        [`accessControl/deviceOwners/${ID}`]: SELF,
+        [`deviceDirectory/${ID}`]: { name: "Side Door" },
+        [`adoptionInvites/${ID}`]: null,
+        [`pendingAdoptions/${ID}`]: null,
+      })
+    );
+    await assertSucceeds(get(ref(device, `/devices/${ID}/meta`)));
+    await assertSucceeds(get(ref(device, `/deviceDirectory/${ID}/name`)));
+  });
+
+  it("members, managers and other devices cannot read or clear pending records", async () => {
+    for (const uid of [MANAGER_UID, OTA_MEMBER_UID, DEVICE_A_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(get(ref(db, "/pendingAdoptions")));
+      await assertFails(remove(ref(db, `/pendingAdoptions/${ID}`)));
+    }
+  });
+});
