@@ -181,6 +181,20 @@ class GarageRepositoryTest {
     }
 
     @Test
+    fun forgetManualSecretDropsTheSetupCopyButKeepsACloudSyncedOne() {
+        val store = InMemorySecretStore()
+        store.saveCloudSecret("synced", "c".repeat(64))
+        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
+        repo.saveManualSecret("enrolled", "m".repeat(64))
+
+        repo.forgetManualSecret("enrolled")
+        repo.forgetManualSecret("synced")
+
+        assertEquals(setOf("synced"), store.allSecrets().keys)
+        assertEquals("c".repeat(64), store.getSecret("synced"))
+    }
+
+    @Test
     fun clearAllSecretsWipesEverything() {
         val store = InMemorySecretStore()
         store.saveCloudSecret("a", "a".repeat(64))

@@ -152,6 +152,17 @@ class GarageRepository(
         manualSecretsFlow.update { it + (deviceId to trimmed) }
     }
 
+    /**
+     * Drops a secret saved by hand or during enrollment, e.g. after that secret was rotated. A copy
+     * synced from Firebase stays; it is replaced by the new value through the cloud listener.
+     */
+    fun forgetManualSecret(deviceId: String) {
+        if (deviceId !in secretStore.cloudSyncedIds()) {
+            secretStore.removeSecret(deviceId)
+        }
+        manualSecretsFlow.update { it - deviceId }
+    }
+
     suspend fun refreshLanStatus(device: GarageDevice): LocalCallResult<LocalStatusDto> {
         val endpoint = device.lanEndpoint
             ?: return LocalCallResult.Error("Device not discovered on LAN")

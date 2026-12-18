@@ -40,14 +40,30 @@ class DeviceAccountCreator(private val context: Context) {
     }
 
     /**
-     * Maps the account to the device (the rules let admins create a mapping, never repoint one) and
-     * lists the device for user management.
+     * Maps the account to the device and lists the device for user management. The mapping and its
+     * `accessControl/deviceOwners/{deviceId}` entry are written in one update, so the rules can refuse
+     * a second account for the same device ID. When the board was enrolled before (its flash was
+     * erased or it was factory reset), the old account's mapping is removed in that same update.
+     *
+     * Returns the uid of the account it replaced, or null. Safe to call again after a lost response:
+     * if the device is already owned by [uid], only the directory entry is written.
      */
-    suspend fun mapAccountToDevice(uid: String, deviceId: String, name: String) {
+    suspend fun mapAccountToDevice(uid: String, deviceId: String, name: String): String? {
         val db = FirebaseDatabase.getInstance()
-        withTimeout(20_000) {
-            db.getReference("accessControl/devices").child(uid).setValue(deviceId).await()
+        return withTimeout(20_000) {
+            val owner = db.getReference("accessControl/deviceOwners").child(deviceId).get().await()
+                .getValue(String::class.java)
+            val replaced = owner?.takeIf { it != uid }
+            if (owner != uid) {
+                val updates = mutableMapOf<String, Any?>(
+                    "accessControl/devices/$uid" to deviceId,
+                    "accessControl/deviceOwners/$deviceId" to uid
+                )
+                if (replaced != null) updates["accessControl/devices/$replaced"] = null
+                db.reference.updateChildren(updates).await()
+            }
             db.getReference("deviceDirectory").child(deviceId).setValue(mapOf("name" to name)).await()
+            replaced
         }
     }
 }

@@ -4,7 +4,9 @@ import android.app.Application
 import android.net.Network
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.util.Log
 import com.garagedoor.v2.GarageApp
+import com.garagedoor.v2.data.DeviceAction
 import com.garagedoor.v2.local.CloudConfigRequestDto
 import com.garagedoor.v2.local.LanEndpoint
 import com.garagedoor.v2.local.LocalApiClient
@@ -75,6 +77,7 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
     private var job: Job? = null
 
     private companion object {
+        const val TAG = "AddDevice"
         val SETUP_ENDPOINT = LanEndpoint("192.168.4.1")
         const val LAN_SEARCH_TIMEOUT_MS = 120_000L
         const val CLOUD_WAIT_TIMEOUT_MS = 90_000L
@@ -121,7 +124,8 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (info.enrolled == true) {
             throw IllegalStateException(
-                "Device ${info.deviceId} is already enrolled. To re-enroll it, erase its flash and set it up again."
+                "Device ${info.deviceId} is already enrolled. To re-enroll it, hold its reset touch pad " +
+                    "for 3 seconds (the LED turns solid), let go, and set it up again."
             )
         }
         val setup = client.getSetupSecret(SETUP_ENDPOINT).orThrow(
@@ -214,7 +218,10 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (!mapped) {
             progress("Authorizing the account for device $deviceId...")
-            accounts.mapAccountToDevice(uid, deviceId, cleanName)
+            val replaced = accounts.mapAccountToDevice(uid, deviceId, cleanName)
+            if (replaced != null) {
+                Log.i(TAG, "Device $deviceId re-enrolled; removed the mapping of its previous account")
+            }
             mapped = true
         }
 
@@ -247,7 +254,24 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         credentials = null  // the device stores its own login now
-        _state.update { it.copy(step = AddDeviceStep.DONE) }
+
+        // The setup secret was handed out over the setup network; replace it now that the device is
+        // in the cloud. Admins get the new one through Firebase, so drop the copy saved during setup.
+        progress("Replacing the setup LAN secret...")
+        val rotated = app.garageRepository.sendCloudAction(deviceId, DeviceAction.ROTATE_SECRET)
+        if (rotated.isSuccess) {
+            app.garageRepository.forgetManualSecret(deviceId)
+        } else {
+            Log.w(TAG, "rotate_secret after enrollment failed", rotated.exceptionOrNull())
+        }
+        localSecret = null
+        _state.update {
+            it.copy(
+                step = AddDeviceStep.DONE,
+                error = if (rotated.isSuccess) null else
+                    "The device is enrolled, but replacing its setup LAN secret failed. Use Rotate on its card."
+            )
+        }
     }
 
     private fun boundClient(network: Network): OkHttpClient = LocalApiClient.defaultOkHttpClient()
