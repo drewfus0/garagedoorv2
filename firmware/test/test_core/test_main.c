@@ -569,6 +569,19 @@ void test_lan_levels_and_uid_validation(void) {
     TEST_ASSERT_FALSE(lan_key_is_valid("0123"));
 }
 
+void test_lan_rtdb_string_values_as_firebaseclient_returns_them(void) {
+    char buf[32];
+    // FirebaseClient strips the JSON quotes: this is what broke admin keys in 2.1.0-alpha.9.
+    TEST_ASSERT_EQUAL_STRING("admin", lan_rtdb_string("admin", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL(LAN_LEVEL_ADMIN, lan_level_from_firebase(lan_rtdb_string("admin", buf, sizeof(buf)), NULL));
+    TEST_ASSERT_EQUAL_STRING("manage_users", lan_rtdb_string("\"manage_users\"", buf, sizeof(buf)));
+    TEST_ASSERT_NULL(lan_rtdb_string("null", buf, sizeof(buf)));
+    TEST_ASSERT_NULL(lan_rtdb_string("", buf, sizeof(buf)));
+    TEST_ASSERT_NULL(lan_rtdb_string(NULL, buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL_STRING("abc", lan_rtdb_string("abcdef", buf, 4U));  // truncates, never overflows
+    TEST_ASSERT_EQUAL_STRING("", lan_rtdb_string("\"\"", buf, sizeof(buf)));
+}
+
 void test_lan_key_table_put_find_remove_and_capacity(void) {
     static LanKeyTable table;
     const char *key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -618,6 +631,7 @@ int main(void) {
     RUN_TEST(test_hmac_user_signature_format_vectors);
     RUN_TEST(test_hmac_user_signature_cannot_be_replayed_as_another_uid);
     RUN_TEST(test_lan_levels_and_uid_validation);
+    RUN_TEST(test_lan_rtdb_string_values_as_firebaseclient_returns_them);
     RUN_TEST(test_lan_key_table_put_find_remove_and_capacity);
     RUN_TEST(test_factory_reset_hold_durations);
     RUN_TEST(test_factory_reset_stage_feedback_and_dropouts);

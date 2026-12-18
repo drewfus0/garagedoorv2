@@ -22,6 +22,26 @@ LanLevel lan_level_from_firebase(const char *role, const char *grant) {
     return LAN_LEVEL_NONE;
 }
 
+const char *lan_rtdb_string(const char *payload, char *out, size_t out_len) {
+    if (payload == NULL || out == NULL || out_len == 0U) {
+        return NULL;
+    }
+    size_t len = strlen(payload);
+    if (len == 0U || strcmp(payload, "null") == 0) {
+        return NULL;
+    }
+    if (len >= 2U && payload[0] == '"' && payload[len - 1U] == '"') {
+        ++payload;
+        len -= 2U;
+    }
+    if (len >= out_len) {
+        len = out_len - 1U;
+    }
+    memcpy(out, payload, len);
+    out[len] = '\0';
+    return out;
+}
+
 const char *lan_level_str(LanLevel level) {
     switch (level) {
         case LAN_LEVEL_TOGGLE:

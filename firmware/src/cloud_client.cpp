@@ -635,10 +635,18 @@ void CloudClient::onLanSyncResult(const String &tag, const String *payload) {
         }
         lanStep_ = LanStep::Idle;
     } else if (tag == "lanGetRole" && lanStep_ == LanStep::WaitRole) {
-        lanCurRole_ = (parsed && doc.is<const char *>()) ? String(doc.as<const char *>()) : String();
+        // String values arrive unquoted from the library, so they are not parsed as JSON.
+        char value[32];
+        const char *role = lan_rtdb_string(payload->c_str(), value, sizeof(value));
+        lanCurRole_ = role != nullptr ? String(role) : String();
         lanStep_ = LanStep::HaveRole;
     } else if (tag == "lanGetGrant" && lanStep_ == LanStep::WaitGrant) {
-        lanCurGrant_ = (parsed && doc.is<const char *>()) ? String(doc.as<const char *>()) : String();
+        char value[32];
+        const char *grant = lan_rtdb_string(payload->c_str(), value, sizeof(value));
+        lanCurGrant_ = grant != nullptr ? String(grant) : String();
+        Serial.printf("[lan] %s: role=%s grant=%s\n", lanCurUid_.c_str(),
+                      lanCurRole_.length() ? lanCurRole_.c_str() : "-",
+                      lanCurGrant_.length() ? lanCurGrant_.c_str() : "-");
         lanStep_ = LanStep::HaveGrant;
     }
 }

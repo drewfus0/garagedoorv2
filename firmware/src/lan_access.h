@@ -28,6 +28,12 @@ typedef enum {
 // NULL or unknown strings count as no access.
 LanLevel lan_level_from_firebase(const char *role, const char *grant);
 
+// A string value as FirebaseClient's RealtimeDatabaseResult::to<String>() returns it: a JSON string
+// arrives with its quotes already stripped ("admin" -> admin), and a missing node as null. Returns
+// the value, or NULL for a missing node / empty payload. A payload still in quotes is also accepted.
+// Copies into `out` (out_len bytes, truncating).
+const char *lan_rtdb_string(const char *payload, char *out, size_t out_len);
+
 // Wire names used in /lan_keys.json: "toggle", "ota_reboot", "manage_users", "admin" ("none" for 0).
 const char *lan_level_str(LanLevel level);
 LanLevel lan_level_parse(const char *wire);
