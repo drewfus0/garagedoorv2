@@ -59,6 +59,9 @@ const statusBanner = requireEl<HTMLDivElement>("status-banner");
 const userBar = requireEl<HTMLDivElement>("user-bar");
 const userEmailEl = requireEl<HTMLSpanElement>("user-email");
 const androidApkLink = requireEl<HTMLAnchorElement>("link-android-apk");
+const androidDownloadCard = requireEl<HTMLElement>("android-download");
+const androidDownloadLink = requireEl<HTMLAnchorElement>("android-download-link");
+const androidDownloadMeta = requireEl<HTMLParagraphElement>("android-download-meta");
 const btnSignOut = requireEl<HTMLButtonElement>("btn-sign-out");
 
 const mainNav = requireEl<HTMLElement>("main-nav");
@@ -936,6 +939,8 @@ window.setInterval(() => {
 interface AndroidApkManifest {
   versionName: string;
   url: string;
+  size?: number;
+  builtAtUtc?: string;
 }
 
 // APKs are GitHub release assets (Firebase Hosting on the Spark plan refuses .apk files).
@@ -951,7 +956,12 @@ function fetchAndroidApkManifest(): Promise<AndroidApkManifest | null> {
       if (!res.ok) return null;
       const data = (await res.json()) as Partial<AndroidApkManifest>;
       if (typeof data.url !== "string" || !APK_URL.test(data.url)) return null;
-      return { versionName: String(data.versionName ?? ""), url: data.url };
+      return {
+        versionName: String(data.versionName ?? ""),
+        url: data.url,
+        size: typeof data.size === "number" && data.size > 0 ? data.size : undefined,
+        builtAtUtc: typeof data.builtAtUtc === "string" ? data.builtAtUtc : undefined,
+      };
     })
     .catch(() => null);
   return androidApkManifest;
@@ -965,6 +975,15 @@ async function showAndroidApkLink(): Promise<void> {
     ? `Download the Android app (v${manifest.versionName})`
     : "Download the Android app";
   androidApkLink.hidden = false;
+
+  const meta: string[] = [];
+  if (manifest.versionName) meta.push(`Version ${manifest.versionName}`);
+  if (manifest.size) meta.push(`${(manifest.size / (1024 * 1024)).toFixed(1)} MB`);
+  const built = manifest.builtAtUtc ? new Date(manifest.builtAtUtc) : null;
+  if (built && !Number.isNaN(built.getTime())) meta.push(`released ${built.toLocaleDateString()}`);
+  androidDownloadMeta.textContent = meta.join(" · ");
+  androidDownloadLink.href = manifest.url;
+  androidDownloadCard.hidden = false;
 }
 
 subscribeAuth((user) => {
@@ -976,6 +995,7 @@ subscribeAuth((user) => {
     detachAllUserDataListeners();
     userBar.hidden = true;
     androidApkLink.hidden = true;
+    androidDownloadCard.hidden = true;
     mainNav.hidden = true;
     userEmailEl.textContent = "";
     showView("auth");

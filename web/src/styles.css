@@ -130,6 +130,33 @@ body {
   color: var(--muted);
 }
 
+.android-download {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-block-start: 2rem;
+}
+
+.android-download[hidden] {
+  display: none;
+}
+
+.android-download h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.05rem;
+}
+
+.android-download p {
+  margin: 0;
+}
+
+.android-download-hint {
+  margin-block-start: 0.35rem !important;
+  font-size: 0.85rem;
+}
+
 .container {
   max-width: 820px;
   margin-inline: auto;
