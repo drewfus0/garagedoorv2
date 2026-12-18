@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds the Web PWA, preserves live/staged /ota/ firmware artifacts and the /apk/ Android download
-# so fresh-clone deploys never wipe them on Firebase Hosting, and deploys Firebase Hosting.
+# Builds the Web PWA, preserves live/staged /ota/ firmware artifacts and the /apk/latest.json Android
+# update manifest so fresh-clone deploys never wipe them on Firebase Hosting, and deploys Hosting.
 #
 # Usage:
 #   ./scripts/deploy-web.sh [--no-deploy] [--allow-missing-ota] [--project <project-id>]
@@ -95,52 +95,30 @@ if [[ ! -f "${WEB_DIR}/public/ota/version.json" ]]; then
   fi
 fi
 
-# --- /apk/ (Android download, published by scripts/release-android.sh) -----------------------
-apk_manifest_path() {
-  sed -nE 's/.*"path"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$1" | head -n 1
+# --- /apk/latest.json (Android update manifest, written by scripts/release-android.sh) ----------
+# The APK itself is a GitHub release asset; only the manifest lives on Hosting.
+valid_apk_manifest() {
+  grep -qE '"versionCode"[[:space:]]*:[[:space:]]*[0-9]+' "$1" && grep -qE '"url"[[:space:]]*:[[:space:]]*"https://' "$1"
 }
 
-restore_apk_from_dir() {
-  local src_dir="$1"
-  [[ -f "${src_dir}/latest.json" ]] || return 1
-  local apk_path
-  apk_path="$(apk_manifest_path "${src_dir}/latest.json")"
-  [[ -n "$apk_path" && -f "${src_dir}/${apk_path}" ]] || return 1
+stage_apk_manifest() {
   rm -rf "${WEB_DIR}/public/apk"
   mkdir -p "${WEB_DIR}/public/apk"
-  cp "${src_dir}/latest.json" "${src_dir}/${apk_path}" "${WEB_DIR}/public/apk/"
-  echo "==> Preserved local Android APK (${apk_path}) from ${src_dir}"
-}
-
-fetch_live_apk() {
-  local base_url="https://${PROJECT_ID}.web.app/apk"
-  local tmp_dir
-  tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' RETURN
-
-  echo "==> Local web/public/apk/ missing; attempting to fetch live APK manifest from ${base_url}/latest.json..."
-  # A 404 is normal until the first Android release.
-  curl -fsSL "${base_url}/latest.json" -o "${tmp_dir}/latest.json" 2>/dev/null || return 1
-
-  local apk_path expected_sha actual_sha
-  apk_path="$(apk_manifest_path "${tmp_dir}/latest.json")"
-  expected_sha="$(sed -nE 's/.*"sha256"[[:space:]]*:[[:space:]]*"([0-9a-fA-F]+)".*/\1/p' "${tmp_dir}/latest.json" | head -n 1)"
-  [[ "$apk_path" =~ ^[A-Za-z0-9._-]+\.apk$ && -n "$expected_sha" ]] || { echo "Live latest.json is malformed" >&2; return 1; }
-
-  curl -fsSL "${base_url}/${apk_path}" -o "${tmp_dir}/${apk_path}" || return 1
-  actual_sha="$(sha256sum "${tmp_dir}/${apk_path}" | awk '{print $1}')"
-  [[ "$actual_sha" == "$expected_sha" ]] || { echo "SHA-256 mismatch on fetched live APK (${apk_path})" >&2; return 1; }
-
-  rm -rf "${WEB_DIR}/public/apk"
-  mkdir -p "${WEB_DIR}/public/apk"
-  cp "${tmp_dir}/latest.json" "${tmp_dir}/${apk_path}" "${WEB_DIR}/public/apk/"
-  echo "==> Restored verified live Android APK (${apk_path}) into web/public/apk/"
+  cp "$1" "${WEB_DIR}/public/apk/latest.json"
 }
 
 if [[ ! -f "${WEB_DIR}/public/apk/latest.json" ]]; then
-  if ! restore_apk_from_dir "${HOSTING_PUBLIC}/apk" && ! fetch_live_apk; then
-    echo "NOTE: No Android APK to publish; the web app will not offer an Android download." >&2
+  APK_TMP="$(mktemp)"
+  if [[ -f "${HOSTING_PUBLIC}/apk/latest.json" ]] && valid_apk_manifest "${HOSTING_PUBLIC}/apk/latest.json"; then
+    stage_apk_manifest "${HOSTING_PUBLIC}/apk/latest.json"
+    echo "==> Preserved local Android update manifest from ${HOSTING_PUBLIC}/apk"
+  elif curl -fsSL "https://${PROJECT_ID}.web.app/apk/latest.json" -o "$APK_TMP" 2>/dev/null && valid_apk_manifest "$APK_TMP"; then
+    stage_apk_manifest "$APK_TMP"
+    echo "==> Restored live Android update manifest into web/public/apk/"
+  else
+    echo "NOTE: No Android release manifest; the web app will not offer an Android download." >&2
   fi
+  rm -f "$APK_TMP"
 fi
 
 echo "==> Building Web PWA..."

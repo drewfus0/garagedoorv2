@@ -935,20 +935,23 @@ window.setInterval(() => {
 
 interface AndroidApkManifest {
   versionName: string;
-  path: string;
+  url: string;
 }
+
+// APKs are GitHub release assets (Firebase Hosting on the Spark plan refuses .apk files).
+const APK_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/[\w.-]+\/[\w.-]+\.apk$/;
 
 let androidApkManifest: Promise<AndroidApkManifest | null> | null = null;
 
-// The APK is published to /apk/ by scripts/release-android.sh. The button stays hidden until a
-// signed-in user is shown and a release actually exists.
+// scripts/release-android.sh publishes /apk/latest.json. The button stays hidden until a signed-in
+// user is shown and a release actually exists.
 function fetchAndroidApkManifest(): Promise<AndroidApkManifest | null> {
   androidApkManifest ??= fetch("/apk/latest.json", { cache: "no-store" })
     .then(async (res) => {
       if (!res.ok) return null;
       const data = (await res.json()) as Partial<AndroidApkManifest>;
-      if (typeof data.path !== "string" || !/^[\w.-]+\.apk$/.test(data.path)) return null;
-      return { versionName: String(data.versionName ?? ""), path: data.path };
+      if (typeof data.url !== "string" || !APK_URL.test(data.url)) return null;
+      return { versionName: String(data.versionName ?? ""), url: data.url };
     })
     .catch(() => null);
   return androidApkManifest;
@@ -957,7 +960,7 @@ function fetchAndroidApkManifest(): Promise<AndroidApkManifest | null> {
 async function showAndroidApkLink(): Promise<void> {
   const manifest = await fetchAndroidApkManifest();
   if (!manifest || !currentUser) return;
-  androidApkLink.href = `/apk/${manifest.path}`;
+  androidApkLink.href = manifest.url;
   androidApkLink.title = manifest.versionName
     ? `Download the Android app (v${manifest.versionName})`
     : "Download the Android app";

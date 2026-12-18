@@ -13,9 +13,11 @@ import org.junit.Test
 class UpdateCheckerTest {
     private val manifestUrl = "https://example.web.app/apk/latest.json".toHttpUrl()
 
-    private fun manifest(versionCode: Any = 5, path: String = "rainbowgarage-2.1.0.apk", variant: String? = "release") =
+    private val apkUrl = "https://github.com/owner/repo/releases/download/android-v2.1.0/rainbowgarage-2.1.0.apk"
+
+    private fun manifest(versionCode: Any = 5, url: String = apkUrl, variant: String? = "release") =
         buildString {
-            append("""{"versionName":"2.1.0","versionCode":$versionCode,"path":"$path"""")
+            append("""{"versionName":"2.1.0","versionCode":$versionCode,"url":"$url"""")
             if (variant != null) append(""","variant":"$variant"""")
             append("}")
         }
@@ -25,7 +27,7 @@ class UpdateCheckerTest {
         val update = UpdateChecker.parseManifest(manifest(), manifestUrl, 4, "release")!!
         assertEquals("2.1.0", update.versionName)
         assertEquals(5, update.versionCode)
-        assertEquals("https://example.web.app/apk/rainbowgarage-2.1.0.apk", update.downloadUrl)
+        assertEquals(apkUrl, update.downloadUrl)
         assertFalse(update.requiresReinstall)
     }
 
@@ -49,8 +51,10 @@ class UpdateCheckerTest {
 
     @Test
     fun unsafeOrMalformedManifestsAreRejected() {
-        assertNull(UpdateChecker.parseManifest(manifest(path = "../evil.apk"), manifestUrl, 1, "release"))
-        assertNull(UpdateChecker.parseManifest(manifest(path = "https://evil.example/x.apk"), manifestUrl, 1, "release"))
+        assertNull(UpdateChecker.parseManifest(manifest(url = "https://evil.example/owner/repo/releases/download/t/x.apk"), manifestUrl, 1, "release"))
+        assertNull(UpdateChecker.parseManifest(manifest(url = "http://github.com/owner/repo/releases/download/t/x.apk"), manifestUrl, 1, "release"))
+        assertNull(UpdateChecker.parseManifest(manifest(url = "https://github.com.evil.example/o/r/releases/download/t/x.apk"), manifestUrl, 1, "release"))
+        assertNull(UpdateChecker.parseManifest(manifest(url = "https://github.com/owner/repo/releases/download/t/x.zip"), manifestUrl, 1, "release"))
         assertNull(UpdateChecker.parseManifest(manifest(versionCode = "\"9\""), manifestUrl, 1, "release"))
         assertNull(UpdateChecker.parseManifest("not json", manifestUrl, 1, "release"))
         assertNull(UpdateChecker.parseManifest("[]", manifestUrl, 1, "release"))

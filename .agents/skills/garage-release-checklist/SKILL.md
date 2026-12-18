@@ -63,7 +63,7 @@ Then it runs five gates:
 ```bash
 cd web && npm run deploy
 ```
-This runs `scripts/deploy-web.sh`: it builds the PWA, copies `web/dist/` into `firebase/public/`, and restores the `/ota/` artifacts. It uses local `web/public/ota/` if present, otherwise it downloads the live ones and checks their SHA-256. It aborts rather than wiping `/ota/` unless `--allow-missing-ota` is passed. It also keeps the `/apk/` Android download the same way (local `web/public/apk/`, else the verified live copy; no APK is fine). It deploys Hosting only. Afterwards, check that `https://rainbowgarage-v2.web.app/ota/version.json` still returns `200 OK`.
+This runs `scripts/deploy-web.sh`: it builds the PWA, copies `web/dist/` into `firebase/public/`, and restores the `/ota/` artifacts. It uses local `web/public/ota/` if present, otherwise it downloads the live ones and checks their SHA-256. It aborts rather than wiping `/ota/` unless `--allow-missing-ota` is passed. It also keeps the Android update manifest `/apk/latest.json` (local copy, else the live one; none is fine). It deploys Hosting only. Afterwards, check that `https://rainbowgarage-v2.web.app/ota/version.json` still returns `200 OK`.
 
 **Security headers:** `firebase/firebase.json` sends `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `Cross-Origin-Opener-Policy: same-origin-allow-popups` (needed for Google sign-in popups). The CSP is still `Content-Security-Policy-Report-Only`. After a deploy, sign in with email and with Google, toggle a door, and check the browser console for CSP report messages. Once it's clean, rename the header to `Content-Security-Policy` to enforce it.
 
@@ -88,7 +88,7 @@ Rules changes affect every client and device immediately. Check that the web and
    ```bash
    ./scripts/release-android.sh --bump            # or: --bump minor | major | X.Y.Z
    ```
-   `--bump` runs `scripts/bump-android-version.sh`, which always increments `versionCode` and bumps `versionName`. The script refuses to publish if `versionCode` is not above the live `/apk/latest.json`. Without a release keystore, add `--debug`.
+   `--bump` runs `scripts/bump-android-version.sh`, which always increments `versionCode` and bumps `versionName`. The script refuses to publish if `versionCode` is not above the live `/apk/latest.json`. Then it commits and pushes the bump, uploads the APK as GitHub release `android-vX.Y.Z` (needs `gh auth login`), and deploys `latest.json` to Hosting. The APK isn't on Hosting because the Spark plan rejects `.apk` files. Without a release keystore, add `--debug`. If a run fails after the bump, rerun without `--bump`.
 3. Check `curl -fsS https://rainbowgarage-v2.web.app/apk/latest.json` shows the new version.
-4. Commit and push the bump: `git commit -m "chore(android): release vX.Y.Z" -- android/app/build.gradle.kts && git push`.
+4. Check the GitHub release exists: `gh release view android-vX.Y.Z`.
 5. Installed apps check `/apk/latest.json` at launch (`update/UpdateChecker.kt`) and offer the download. Signed-in web users see the "Android app" button.

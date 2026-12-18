@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds the Android APK, stages it with a SHA-256 manifest into web/public/apk/, and redeploys
-# Firebase Hosting (via deploy-web.sh) so signed-in web users get an "Android app" download button.
+# Builds the Android APK, publishes it as a GitHub release (tag android-vX.Y.Z), then deploys
+# /apk/latest.json (version, SHA-256, download URL) to Firebase Hosting via deploy-web.sh. Signed-in
+# web users get an "Android app" button and installed apps offer the update.
+# Firebase Hosting on the Spark plan refuses .apk files, hence GitHub for the APK itself.
+#
+# With a deploy, the script commits the version bump in android/app/build.gradle.kts and pushes main
+# so the release tag points at it. --no-deploy builds and stages only (no commit, push or release).
 #
 # Usage:
 #   ./scripts/release-android.sh [--bump [patch|minor|major|X.Y.Z]] [--debug] [--no-deploy] [--project <id>]
 #
-#   --bump    Run bump-android-version.sh first (default: patch). Commit the result afterwards.
+#   --bump    Run bump-android-version.sh first (default: patch).
 #   --debug   Ship the debug build (signed with this machine's ~/.android/debug.keystore) instead of
 #             the release build. Use it until a release keystore is set up.
 #
@@ -28,6 +33,7 @@ APK_STAGE="${ROOT_DIR}/web/public/apk"
 GRADLE_FILE="${ANDROID_DIR}/app/build.gradle.kts"
 
 VARIANT="release"
+DEPLOY=true
 DEPLOY_ARGS=()
 PROJECT_ID="rainbowgarage-v2"
 BUMP=""
@@ -38,13 +44,16 @@ while [[ $# -gt 0 ]]; do
       BUMP="patch"; shift
       if [[ $# -gt 0 && "$1" != --* ]]; then BUMP="$1"; shift; fi ;;
     --debug) VARIANT="debug"; shift ;;
-    --no-deploy) DEPLOY_ARGS+=("--no-deploy"); shift ;;
+    --no-deploy) DEPLOY=false; DEPLOY_ARGS+=("--no-deploy"); shift ;;
     --project) PROJECT_ID="$2"; DEPLOY_ARGS+=("--project" "$2"); shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
 if [[ -n "$BUMP" ]]; then
   "${ROOT_DIR}/scripts/bump-android-version.sh" "$BUMP"
@@ -90,33 +99,56 @@ fi
 SUFFIX=""
 [[ "$VARIANT" == "debug" ]] && SUFFIX="-debug"
 APK_NAME="rainbowgarage-${VERSION_NAME}${SUFFIX}.apk"
+TAG="android-v${VERSION_NAME}${SUFFIX}"
 SHA256="$(sha256sum "$APK_SRC" | awk '{print $1}')"
 SIZE="$(wc -c < "$APK_SRC" | tr -d '[:space:]')"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# Keep only the current APK so old builds don't pile up on Hosting.
+# --- APK -> GitHub release (Firebase Hosting on the Spark plan rejects .apk files) -------------
+command -v gh >/dev/null || fail "GitHub CLI (gh) not found; it publishes the APK as a GitHub release."
+REPO="$(cd "$ROOT_DIR" && gh repo view --json nameWithOwner -q .nameWithOwner)" || fail "gh could not resolve the GitHub repo (gh auth login?)."
+DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
+
+if [[ "$DEPLOY" == "true" ]]; then
+  (cd "$ROOT_DIR" && gh release view "$TAG" >/dev/null 2>&1) && fail "GitHub release ${TAG} already exists. Bump the version (--bump)."
+
+  # The release tag must point at a pushed commit that contains this version.
+  if [[ -n "$(git -C "$ROOT_DIR" status --porcelain -- android/app/build.gradle.kts)" ]]; then
+    echo "==> Committing the version bump..."
+    git -C "$ROOT_DIR" commit -q -m "chore(android): release v${VERSION_NAME}" -- android/app/build.gradle.kts
+  fi
+  git -C "$ROOT_DIR" push -q origin HEAD:main
+  TARGET="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+
+  echo "==> Creating GitHub release ${TAG}..."
+  RELEASE_FLAGS=()
+  [[ "$VARIANT" == "debug" ]] && RELEASE_FLAGS+=("--prerelease")
+  cp "$APK_SRC" "${WORK_DIR}/${APK_NAME}"
+  (cd "$ROOT_DIR" && gh release create "$TAG" "${WORK_DIR}/${APK_NAME}" \
+      --target "$TARGET" --title "Android v${VERSION_NAME}${SUFFIX}" \
+      --notes "Android app v${VERSION_NAME} (versionCode ${VERSION_CODE}, ${VARIANT}). SHA-256: ${SHA256}" \
+      "${RELEASE_FLAGS[@]+"${RELEASE_FLAGS[@]}"}")
+
+  # Make sure the asset is downloadable before pointing apps at it.
+  curl -fsSLI -o /dev/null "$DOWNLOAD_URL" || fail "Release created but ${DOWNLOAD_URL} is not downloadable yet."
+fi
+
+# --- latest.json -> Firebase Hosting ----------------------------------------------------------
 rm -rf "$APK_STAGE"
 mkdir -p "$APK_STAGE"
-cp "$APK_SRC" "${APK_STAGE}/${APK_NAME}"
 cat > "${APK_STAGE}/latest.json" <<EOF
 {
   "versionName": "${VERSION_NAME}",
   "versionCode": ${VERSION_CODE},
   "variant": "${VARIANT}",
-  "path": "${APK_NAME}",
+  "url": "${DOWNLOAD_URL}",
   "size": ${SIZE},
   "sha256": "${SHA256}",
   "builtAtUtc": "${BUILT_AT}"
 }
 EOF
 
-echo "==> Staged Android APK:"
+echo "==> Staged APK manifest:"
 cat "${APK_STAGE}/latest.json"
 
 "${ROOT_DIR}/scripts/deploy-web.sh" "${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}"
-
-if [[ -n "$(git -C "$ROOT_DIR" status --porcelain -- android/app/build.gradle.kts)" ]]; then
-  echo
-  echo "Reminder: commit and push the version bump so the other machine builds from it:"
-  echo "  git commit -m \"chore(android): release v${VERSION_NAME}\" -- android/app/build.gradle.kts && git push"
-fi

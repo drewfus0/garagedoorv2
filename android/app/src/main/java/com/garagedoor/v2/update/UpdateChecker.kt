@@ -10,7 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-/** A newer APK published on the website (`/apk/latest.json`, written by scripts/release-android.sh). */
+/** A newer APK announced by the website's `/apk/latest.json` (written by scripts/release-android.sh). */
 data class AvailableUpdate(
     val versionName: String,
     val versionCode: Int,
@@ -40,7 +40,10 @@ class UpdateChecker(
     }
 
     companion object {
-        private val APK_NAME = Regex("^[A-Za-z0-9._-]+\\.apk$")
+        // APKs are GitHub release assets (Firebase Hosting on the Spark plan refuses .apk files).
+        private val APK_URL = Regex(
+            "^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\.apk$"
+        )
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -55,14 +58,13 @@ class UpdateChecker(
         ): AvailableUpdate? {
             val obj = runCatching { JsonParser.parseString(json) }.getOrNull() as? JsonObject ?: return null
             val versionCode = obj.intOrNull("versionCode") ?: return null
-            val path = obj.stringOrNull("path")?.takeIf { APK_NAME.matches(it) } ?: return null
+            val downloadUrl = obj.stringOrNull("url")?.takeIf { APK_URL.matches(it) } ?: return null
             if (versionCode <= installedVersionCode) return null
-            val downloadUrl = manifestUrl.resolve(path) ?: return null
             val variant = obj.stringOrNull("variant")
             return AvailableUpdate(
                 versionName = obj.stringOrNull("versionName").orEmpty(),
                 versionCode = versionCode,
-                downloadUrl = downloadUrl.toString(),
+                downloadUrl = downloadUrl,
                 requiresReinstall = variant != null && variant != installedVariant,
             )
         }
