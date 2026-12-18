@@ -229,11 +229,13 @@ describe("Global Admin permissions (legacy true & structured role: admin)", () =
     }
   });
 
-  it("cannot read or write /accessControl/devices or /accessControl root", async () => {
+  it("cannot read /accessControl/devices or write /accessControl root", async () => {
     const db = testEnv.authenticatedContext(USER_UID).database();
     await assertFails(get(ref(db, "/accessControl")));
     await assertFails(get(ref(db, "/accessControl/devices")));
-    await assertFails(set(ref(db, "/accessControl/devices/new-dev"), "garage-999999"));
+    await assertFails(get(ref(db, `/accessControl/devices/${DEVICE_A_UID}`)));
+    await assertFails(set(ref(db, "/accessControl"), {}));
+    await assertFails(set(ref(db, "/accessControl/devices"), {}));
   });
 
   it("can onboard users, grant permissions, and delete handled requests, but cannot self-delete or self-demote", async () => {
@@ -605,6 +607,65 @@ describe("Device account permissions", () => {
       })
     );
     await assertFails(get(ref(db, "/accessControl")));
+  });
+});
+
+describe("Device enrollment (admin maps a new device account)", () => {
+  const NEW_DEVICE_UID = "device-uid-new";
+  const NEW_DEVICE_ID = "9cba9d";
+
+  it("legacy and structured admins can map a new device account to a 6-hex device ID", async () => {
+    for (const adminUid of [USER_UID, STRUCTURED_ADMIN_UID]) {
+      const db = testEnv.authenticatedContext(adminUid).database();
+      const path = `/accessControl/devices/${NEW_DEVICE_UID}-${adminUid}`;
+      await assertSucceeds(set(ref(db, path), NEW_DEVICE_ID));
+    }
+  });
+
+  it("the new device account can then publish its meta, state, and localSecret", async () => {
+    const adminDb = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(set(ref(adminDb, `/accessControl/devices/${NEW_DEVICE_UID}`), NEW_DEVICE_ID));
+    const deviceDb = testEnv.authenticatedContext(NEW_DEVICE_UID).database();
+    await assertSucceeds(
+      set(ref(deviceDb, `/devices/${NEW_DEVICE_ID}/meta`), {
+        name: "Garage Door",
+        firmwareVersion: "2.1.0-alpha.3",
+        ip: "192.168.1.125",
+        bootAtSec: 1730000000,
+      })
+    );
+    await assertSucceeds(set(ref(deviceDb, `/devices/${NEW_DEVICE_ID}/localSecret`), VALID_LOCAL_SECRET));
+    await assertFails(set(ref(deviceDb, `/devices/${DEVICE_A_ID}/localSecret`), VALID_LOCAL_SECRET));
+  });
+
+  it("admins cannot repoint an existing mapping or map a malformed device ID", async () => {
+    const db = testEnv.authenticatedContext(USER_UID).database();
+    await assertFails(set(ref(db, `/accessControl/devices/${DEVICE_A_UID}`), NEW_DEVICE_ID));
+    for (const bad of ["9CBA9D", "9cba9", "9cba9d0", "garage-9cba9d", "../xyz", 123456, { id: NEW_DEVICE_ID }]) {
+      await assertFails(set(ref(db, `/accessControl/devices/${NEW_DEVICE_UID}`), bad));
+    }
+  });
+
+  it("admins can delete a mapping to retire a device account", async () => {
+    const db = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertSucceeds(remove(ref(db, `/accessControl/devices/${DEVICE_B_UID}`)));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const snap = await get(ref(context.database(), `/accessControl/devices/${DEVICE_B_UID}`));
+      if (snap.exists()) throw new Error("mapping should be gone");
+    });
+    const retiredDb = testEnv.authenticatedContext(DEVICE_B_UID).database();
+    await assertFails(set(ref(retiredDb, `/devices/${DEVICE_B_ID}/localSecret`), VALID_LOCAL_SECRET));
+  });
+
+  it("managers, members, devices, and outsiders cannot create or delete mappings", async () => {
+    for (const uid of [MANAGER_UID, OTA_MEMBER_UID, TOGGLE_MEMBER_UID, DEVICE_A_UID, UNAUTHORIZED_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, `/accessControl/devices/${NEW_DEVICE_UID}`), NEW_DEVICE_ID));
+      await assertFails(set(ref(db, `/accessControl/devices/${uid}`), NEW_DEVICE_ID));
+      await assertFails(remove(ref(db, `/accessControl/devices/${DEVICE_B_UID}`)));
+    }
+    const anon = testEnv.unauthenticatedContext().database();
+    await assertFails(set(ref(anon, `/accessControl/devices/${NEW_DEVICE_UID}`), NEW_DEVICE_ID));
   });
 });
 

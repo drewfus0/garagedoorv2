@@ -9,7 +9,10 @@
 
       "devices": {
         ".read": false,
-        ".write": false
+        ".write": false,
+        "$deviceUid": {
+          ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') && ((!data.exists() && newData.isString() && newData.val().matches(/^[0-9a-f]{6}$/)) || (data.exists() && !newData.exists()))"
+        }
       },
 
       "users": {
