@@ -110,18 +110,21 @@ class LocalApiClient(
             val url = buildUrl(endpoint, pathSegments)
             val canonicalPath = url.encodedPath
             val bodyJson = if (bodyObj != null) gson.toJson(bodyObj) else ""
+            val credential = LanCredential.decode(secret)
             val signature = HmacSigner.signRequest(
-                secret = secret,
+                secret = credential.key,
                 method = method,
                 path = canonicalPath,
                 nonce = challenge.nonce,
-                body = bodyJson
+                body = bodyJson,
+                uid = credential.uid
             )
 
             val reqBuilder = Request.Builder()
                 .url(url)
                 .header("X-Nonce", challenge.nonce)
                 .header("X-Signature", signature)
+            credential.uid?.let { reqBuilder.header("X-User", it) }
 
             when (method.uppercase()) {
                 "GET" -> reqBuilder.get()

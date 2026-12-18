@@ -20,7 +20,9 @@ enum class DeviceAction(val wireValue: String) {
     TOGGLE("toggle"),
     OTA_UPDATE("ota_update"),
     REBOOT("reboot"),
-    ROTATE_SECRET("rotate_secret")
+    ROTATE_SECRET("rotate_secret"),
+    /** Asks the device to re-check every per-user LAN key now (sent after someone's access is reduced). */
+    LAN_RECHECK("lan_recheck")
 }
 
 enum class ControlRoute {
@@ -114,6 +116,8 @@ data class CloudDeviceSnapshot(
     val lastCommandBy: String? = null,
     val localToggle: LocalToggleRecord? = null,
     val localSecret: String? = null,
+    /** This user's per-device LAN key from /devices/<id>/lanKeys/<uid>, encoded by [com.garagedoor.v2.local.LanCredential]. */
+    val lanUserKey: String? = null,
     val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
 )
 
@@ -130,7 +134,10 @@ data class GarageDevice(
     val ssid: String? = null,
     val updatedAtSec: Long?,
     val lastAckStatus: String?,
+    /** The device's shared LAN secret (setup, older firmware, manual entry). */
     val localSecret: String?,
+    /** This user's own LAN key (LAN API v2), encoded by [com.garagedoor.v2.local.LanCredential]. */
+    val lanUserKey: String? = null,
     val sensorInverted: Boolean = false,
     val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS,
     val lastAckAtSec: Long? = null,
@@ -139,7 +146,10 @@ data class GarageDevice(
     val lastCommandBy: String? = null,
     val localToggle: LocalToggleRecord? = null
 ) {
-    val canUseLan: Boolean get() = lanEndpoint != null && !localSecret.isNullOrBlank()
+    /** What LAN requests are signed with: the user's own key when the device issued one, else the shared secret. */
+    val lanCredential: String? get() = lanUserKey?.takeIf { it.isNotBlank() } ?: localSecret?.takeIf { it.isNotBlank() }
+
+    val canUseLan: Boolean get() = lanEndpoint != null && lanCredential != null
 
     fun isOnline(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean {
         if (lanEndpoint != null) return true

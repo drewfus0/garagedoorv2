@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,10 +25,12 @@ private class FakeLocalApi(
     var statusResult: LocalCallResult<LocalStatusDto> = LocalCallResult.Success(LocalStatusDto())
 ) : LocalGarageApi {
     var toggleCalls = 0
+    var lastToggleSecret: String? = null
     override suspend fun getInfo(endpoint: LanEndpoint) = LocalCallResult.Error("unused")
     override suspend fun getStatus(endpoint: LanEndpoint, secret: String) = statusResult
     override suspend fun toggle(endpoint: LanEndpoint, secret: String): LocalCallResult<ToggleResponseDto> {
         toggleCalls++
+        lastToggleSecret = secret
         return toggleResult
     }
     override suspend fun getWifiNetworks(endpoint: LanEndpoint, secret: String) =
@@ -61,6 +65,7 @@ private class FakeCloudApi(
         sendCalls++
         return sendResult
     }
+    override suspend fun requestLanKey(deviceId: String) = Result.success(Unit)
     override suspend fun submitAccessRequest(
         displayName: String,
         note: String,
@@ -192,6 +197,59 @@ class GarageRepositoryTest {
 
         assertEquals(setOf("synced"), store.allSecrets().keys)
         assertEquals("c".repeat(64), store.getSecret("synced"))
+    }
+
+    @Test
+    fun userLanKeyIsPreferredCachedAndDroppedWhenTheCloudRevokesIt() = runTest {
+        val store = InMemorySecretStore()
+        val userKey = com.garagedoor.v2.local.LanCredential.encodeUserKey("member-1", "c".repeat(64))
+        val lanFlow = MutableStateFlow(
+            mapOf(
+                "8f55fa" to DiscoveredLanDevice(
+                    deviceId = "8f55fa",
+                    serviceName = "garage-8f55fa",
+                    endpoint = LanEndpoint("192.168.1.120", 80),
+                    firmwareVersion = "2.1.0"
+                )
+            )
+        )
+        val local = FakeLocalApi()
+        val repo = GarageRepository(local, FakeCloudApi(), lanFlow, store)
+
+        // A toggle-level member: no shared secret, but the device issued them a key.
+        val withKey = CloudDeviceSnapshot(
+            id = "8f55fa", accessLevel = DeviceAccessLevel.TOGGLE, lanUserKey = userKey
+        )
+        val (_, devices) = repo.observeMergedDevices(flowOf(CloudSyncState.Connected(listOf(withKey)))).first()
+        assertTrue(devices[0].canUseLan)
+        assertEquals(userKey, devices[0].lanCredential)
+        assertEquals(userKey, store.getSecret(userKeyStoreId("8f55fa")))
+        repo.toggleDoor(devices[0])
+        assertEquals(userKey, local.lastToggleSecret)
+
+        // Offline: the cached key still works.
+        val (_, offline) = repo.observeMergedDevices(flowOf(CloudSyncState.Error("offline"))).first()
+        assertEquals(userKey, offline[0].lanCredential)
+
+        // The device revoked it: the cloud shows no key, so the cache goes too.
+        val revoked = withKey.copy(lanUserKey = null)
+        val (_, after) = repo.observeMergedDevices(flowOf(CloudSyncState.Connected(listOf(revoked)))).first()
+        assertNull(store.getSecret(userKeyStoreId("8f55fa")))
+        assertNull(after[0].lanCredential)
+        assertFalse(after[0].canUseLan)
+    }
+
+    @Test
+    fun pruneKeepsUserKeysOnlyForDevicesStillVisible() {
+        val store = InMemorySecretStore()
+        store.saveCloudSecret(userKeyStoreId("kept"), "u:me:" + "k".repeat(64))
+        store.saveCloudSecret(userKeyStoreId("gone"), "u:me:" + "g".repeat(64))
+        store.saveCloudSecret("gone", "s".repeat(64))
+        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
+
+        repo.pruneCloudSecrets(emptySet(), setOf("kept"))
+
+        assertEquals(setOf(userKeyStoreId("kept")), store.allSecrets().keys)
     }
 
     @Test

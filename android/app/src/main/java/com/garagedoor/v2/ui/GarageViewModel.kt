@@ -1,5 +1,6 @@
 package com.garagedoor.v2.ui
 
+import com.garagedoor.v2.data.CloudDeviceSnapshot
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
@@ -143,6 +144,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
             repo.observeMergedDevices(cloudFlow).collect { (cloudState, devices) ->
                 _uiState.update { it.copy(cloudState = cloudState, devices = devices) }
                 refreshLatestFirmware(devices)
+                if (cloudState is CloudSyncState.Connected) requestMissingLanKeys(cloudState.devices)
                 val isAdmin = (_uiState.value.selfAccess as? SelfAccessState.Allowed)?.access?.isAdmin == true
                 if (isAdmin && cloudState is CloudSyncState.Connected) {
                     val entries = cloudState.devices.map {
@@ -219,6 +221,29 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(offlineLanMode = false, selectedConfigDeviceId = null) }
     }
 
+    private val lanKeyRequested = mutableSetOf<String>()
+
+    /**
+     * Asks each device the user can toggle for their own LAN key, once per app session. The key
+     * listener may lag the first device snapshot, so it waits a few seconds and checks again first.
+     */
+    private fun requestMissingLanKeys(cloudDevices: List<CloudDeviceSnapshot>) {
+        val isAdmin = (_uiState.value.selfAccess as? SelfAccessState.Allowed)?.access?.isAdmin == true
+        for (dev in cloudDevices) {
+            if (!dev.lanUserKey.isNullOrBlank()) continue
+            if (!isAdmin && !dev.accessLevel.canToggle) continue
+            if (!lanKeyRequested.add(dev.id)) continue
+            viewModelScope.launch {
+                delay(5_000)
+                val current = (_uiState.value.cloudState as? CloudSyncState.Connected)?.devices
+                    ?.firstOrNull { it.id == dev.id }
+                if (current != null && current.lanUserKey.isNullOrBlank()) {
+                    firebaseSource.requestLanKey(dev.id)
+                }
+            }
+        }
+    }
+
     /**
      * Drops cloud-synced LAN secrets the signed-in user may no longer read (access revoked or
      * lowered below ota_reboot). Admins can read every secret, so nothing is pruned for them.
@@ -226,7 +251,10 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     private fun pruneSecretsForAccess(access: SelfAccessState) {
         when (access) {
             is SelfAccessState.Allowed -> if (!access.access.isAdmin) {
-                repo.pruneCloudSecrets(SecretRotation.secretHolderDeviceIds(access.access, emptyList()))
+                repo.pruneCloudSecrets(
+                    SecretRotation.secretHolderDeviceIds(access.access, emptyList()),
+                    access.access.devices.filterValues { it.canView }.keys
+                )
             }
             // Only when actually signed in: a signed-out emission is handled by signOut().
             is SelfAccessState.NotAllowlisted -> if (authRepo.currentUser != null) {
@@ -247,10 +275,16 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         if (before == null) return ""
         val state = _uiState.value
         val allIds = (state.devices.map { it.id } + state.deviceDirectory.map { it.id }).toSet()
+        // Per-user LAN keys: the device re-checks every key now instead of at its next 5-minute check.
+        val recheckIds = SecretRotation.devicesNeedingLanRecheck(before, after, allIds)
+        val recheckFailed = recheckIds.filter { firebaseSource.sendCommand(it, DeviceAction.LAN_RECHECK).isFailure }
+        val recheckNote = if (recheckFailed.isEmpty()) "" else
+            " · LAN key re-check FAILED on ${recheckFailed.joinToString()} (the door re-checks within 5 minutes)"
+
         val ids = SecretRotation.devicesNeedingRotation(before, after, allIds)
-        if (ids.isEmpty()) return ""
+        if (ids.isEmpty()) return recheckNote
         val failed = ids.filter { firebaseSource.sendCommand(it, DeviceAction.ROTATE_SECRET).isFailure }
-        return if (failed.isEmpty()) {
+        return recheckNote + if (failed.isEmpty()) {
             " · LAN secret rotation sent to ${ids.size} door${if (ids.size == 1) "" else "s"}"
         } else {
             " · LAN secret rotation FAILED on ${failed.joinToString()}; use Rotate Secret on those doors"
@@ -547,7 +581,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     fun requestCloudAction(device: GarageDevice, action: DeviceAction) {
         viewModelScope.launch {
             if (action == DeviceAction.OTA_UPDATE && device.canUseLan) {
-                val lanRes = repo.triggerLocalOta(device.lanEndpoint!!, device.localSecret!!)
+                val lanRes = repo.triggerLocalOta(device.lanEndpoint!!, device.lanCredential!!)
                 if (lanRes is LocalCallResult.Success) {
                     _uiState.update { it.copy(statusMessage = "${device.name}: OTA scheduled via LAN") }
                     return@launch
@@ -590,8 +624,10 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshDeviceConfig(deviceId: String, secretOverride: String? = null) {
         val device = _uiState.value.devices.firstOrNull { it.id == deviceId } ?: return
         val endpoint = device.lanEndpoint ?: return
-        val secret = secretOverride?.takeIf { it.isNotBlank() } ?: device.localSecret ?: return
-        val effectiveDevice = if (device.localSecret == secret) device else device.copy(localSecret = secret)
+        // A manually entered shared secret (secretOverride) is tried on its own, without the user key.
+        val override = secretOverride?.takeIf { it.isNotBlank() }
+        val effectiveDevice = if (override == null) device else device.copy(localSecret = override, lanUserKey = null)
+        val secret = effectiveDevice.lanCredential ?: return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
@@ -608,7 +644,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun scanWifi(device: GarageDevice) {
         val endpoint = device.lanEndpoint ?: return
-        val secret = device.localSecret ?: return
+        val secret = device.lanCredential ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
             when (val res = repo.localApi().scanWifi(endpoint, secret)) {
@@ -623,7 +659,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveWifiNetwork(device: GarageDevice, ssid: String, password: String, enabled: Boolean) {
         val endpoint = device.lanEndpoint ?: return
-        val secret = device.localSecret ?: return
+        val secret = device.lanCredential ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
             when (val res = repo.localApi().saveWifiNetwork(endpoint, secret, ssid, password, enabled)) {
@@ -641,7 +677,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteWifiNetwork(device: GarageDevice, ssid: String) {
         val endpoint = device.lanEndpoint ?: return
-        val secret = device.localSecret ?: return
+        val secret = device.lanCredential ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
             when (val res = repo.localApi().deleteWifiNetwork(endpoint, secret, ssid)) {
@@ -659,7 +695,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateDeviceSettings(device: GarageDevice, name: String, sensorInverted: Boolean) {
         val endpoint = device.lanEndpoint ?: return
-        val secret = device.localSecret ?: return
+        val secret = device.lanCredential ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
             when (val res = repo.localApi().updateDevice(endpoint, secret, name.trim(), sensorInverted)) {

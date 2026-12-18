@@ -5,7 +5,8 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Computes HMAC-SHA256 signatures matching the controller firmware (`hmac_auth.c`).
- * Canonical payload: `METHOD + "\n" + PATH + "\n" + NONCE + "\n" + BODY`.
+ * Canonical payload: `METHOD + "\n" + PATH + "\n" + NONCE + "\n" + BODY`, or with a per-user key
+ * (LAN API v2) `METHOD + "\n" + PATH + "\n" + NONCE + "\n" + UID + "\n" + BODY`.
  */
 object HmacSigner {
     private const val ALGORITHM = "HmacSHA256"
@@ -23,15 +24,20 @@ object HmacSigner {
         method: String,
         path: String,
         nonce: String,
-        body: String = ""
+        body: String = "",
+        uid: String? = null
     ): String {
-        val canonical = buildString(method.length + path.length + nonce.length + body.length + 3) {
+        val canonical = buildString(method.length + path.length + nonce.length + body.length + 4 + (uid?.length ?: 0)) {
             append(method.uppercase())
             append('\n')
             append(path)
             append('\n')
             append(nonce)
             append('\n')
+            if (uid != null) {
+                append(uid)
+                append('\n')
+            }
             append(body)
         }
         return hmacSha256Hex(

@@ -47,6 +47,9 @@ class InMemorySecretStore : LocalSecretStore {
     }
 }
 
+/** Secret-store id of this user's own LAN key for a device (kept apart from the shared secret). */
+fun userKeyStoreId(deviceId: String): String = "$deviceId#user"
+
 /**
  * Hybrid LAN-first, Cloud-fallback repository.
  * - Merges Firebase RTDB devices with mDNS-discovered LAN devices.
@@ -72,6 +75,22 @@ class GarageRepository(
         combine(cloudFlow, discoveredLanFlow, manualSecretsFlow, lanStatusCache) { cloudState, lanMap, manualSecrets, lanStatuses ->
             val cloudList = (cloudState as? CloudSyncState.Connected)?.devices ?: emptyList()
             val cloudById = cloudList.associateBy { it.id }
+
+            // Cache this user's LAN key too. When the cloud is connected it is the truth: a key the
+            // device revoked (lanKeys/<uid> deleted) is dropped from the cache as well.
+            if (cloudState is CloudSyncState.Connected) {
+                for (cloudDev in cloudList) {
+                    val storeId = userKeyStoreId(cloudDev.id)
+                    val userKey = cloudDev.lanUserKey
+                    if (!userKey.isNullOrBlank()) {
+                        if (secretStore.getSecret(storeId) != userKey || storeId !in secretStore.cloudSyncedIds()) {
+                            secretStore.saveCloudSecret(storeId, userKey)
+                        }
+                    } else if (secretStore.getSecret(storeId) != null) {
+                        secretStore.removeSecret(storeId)
+                    }
+                }
+            }
 
             // Cache any Firebase-synced localSecret locally so LAN control works even if internet drops later.
             for (cloudDev in cloudList) {
@@ -114,6 +133,8 @@ class GarageRepository(
                     updatedAtSec = if (useLanStatus) activeLanStatus?.fetchedAtEpochSec else cloudUpdatedAt,
                     lastAckStatus = cloud?.lastAckStatus,
                     localSecret = resolvedSecret,
+                    lanUserKey = cloud?.lanUserKey?.takeIf { it.isNotBlank() }
+                        ?: secretStore.getSecret(userKeyStoreId(id)),
                     sensorInverted = cachedLan?.dto?.sensorInverted ?: false,
                     accessLevel = cloud?.accessLevel ?: DeviceAccessLevel.MANAGE_USERS,
                     lastAckAtSec = cloud?.lastAckAtSec,
@@ -132,6 +153,18 @@ class GarageRepository(
      * revoked user keeps no working LAN credential. Manually entered secrets are left alone.
      */
     fun pruneCloudSecrets(keepDeviceIds: Set<String>) {
+        pruneCloudSecretsInternal(keepDeviceIds)
+    }
+
+    /**
+     * Like [pruneCloudSecrets], but also keeps this user's own LAN keys for [userKeyDeviceIds]
+     * (every device the user can still see) and drops the rest.
+     */
+    fun pruneCloudSecrets(keepDeviceIds: Set<String>, userKeyDeviceIds: Set<String>) {
+        pruneCloudSecretsInternal(keepDeviceIds + userKeyDeviceIds.map { userKeyStoreId(it) })
+    }
+
+    private fun pruneCloudSecretsInternal(keepDeviceIds: Set<String>) {
         val removed = secretStore.cloudSyncedIds() - keepDeviceIds
         if (removed.isEmpty()) return
         removed.forEach { secretStore.removeSecret(it) }
@@ -166,7 +199,7 @@ class GarageRepository(
     suspend fun refreshLanStatus(device: GarageDevice): LocalCallResult<LocalStatusDto> {
         val endpoint = device.lanEndpoint
             ?: return LocalCallResult.Error("Device not discovered on LAN")
-        val secret = device.localSecret
+        val secret = device.lanCredential
             ?: return LocalCallResult.Unauthorized("Missing localSecret")
         val result = localApi.getStatus(endpoint, secret)
         if (result is LocalCallResult.Success) {
@@ -183,7 +216,7 @@ class GarageRepository(
         }
 
         val endpoint = device.lanEndpoint
-        val secret = device.localSecret
+        val secret = device.lanCredential
 
         // 1. Prefer direct LAN HMAC call when discovered on local WiFi with a known secret.
         if (endpoint != null && !secret.isNullOrBlank()) {

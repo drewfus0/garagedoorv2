@@ -1,5 +1,6 @@
 package com.garagedoor.v2.data
 
+import com.garagedoor.v2.local.LanCredential
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -29,6 +30,8 @@ interface CloudGarageApi {
         existing: List<DeviceDirectoryEntry>
     ): Result<Unit>
     suspend fun sendCommand(deviceId: String, action: DeviceAction): Result<String>
+    /** Asks the device for this user's LAN key (it checks the grant, then publishes the key). */
+    suspend fun requestLanKey(deviceId: String): Result<Unit>
     suspend fun submitAccessRequest(
         displayName: String,
         note: String,
@@ -229,7 +232,14 @@ class FirebaseDataSource(
         awaitClose { reqRef.removeEventListener(listener) }
     }
 
+    /** This user's LAN key on a device, encoded for LocalApiClient, or null. */
+    private fun encodeLanKey(uid: String?, snapshot: DataSnapshot): String? {
+        val key = snapshot.getValue(String::class.java) ?: return null
+        return runCatching { LanCredential.encodeUserKey(uid ?: return null, key) }.getOrNull()
+    }
+
     override fun observeDevicesForAccess(access: UserAccessRecord): Flow<CloudSyncState> {
+        val myUid = auth.currentUser?.uid
         if (access.isAdmin) {
             return callbackFlow {
                 trySend(CloudSyncState.Loading)
@@ -259,6 +269,7 @@ class FirebaseDataSource(
                                 lastCommandBy = command.child("requestedBy").getValue(String::class.java),
                                 localToggle = parseLocalToggle(child.child("localToggle")),
                                 localSecret = child.child("localSecret").getValue(String::class.java),
+                                lanUserKey = myUid?.let { encodeLanKey(it, child.child("lanKeys").child(it)) },
                                 accessLevel = DeviceAccessLevel.MANAGE_USERS
                             )
                         }
@@ -362,6 +373,19 @@ class FirebaseDataSource(
                     updateSnapshot(deviceId, level) { cur -> cur.copy(localToggle = parseLocalToggle(lt)) }
                 }
 
+                if (myUid != null) {
+                    // Errors are ignored here: an unreadable key only means no LAN key, never no device.
+                    val keyRef = baseRef.child("lanKeys").child(myUid)
+                    val keyListener = object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            updateSnapshot(deviceId, level) { cur -> cur.copy(lanUserKey = encodeLanKey(myUid, snapshot)) }
+                        }
+                        override fun onCancelled(error: DatabaseError) = Unit
+                    }
+                    keyRef.addValueEventListener(keyListener)
+                    attached.add(keyRef to keyListener)
+                }
+
                 if (level.canOtaReboot) {
                     listenSubnode(baseRef.child("localSecret")) { sec ->
                         updateSnapshot(deviceId, level) { cur ->
@@ -429,6 +453,12 @@ class FirebaseDataSource(
         }
         reqsRef.addValueEventListener(listener)
         awaitClose { reqsRef.removeEventListener(listener) }
+    }
+
+    override suspend fun requestLanKey(deviceId: String): Result<Unit> = runCatching {
+        val uid = auth.currentUser?.uid ?: throw IllegalStateException("Not signed in to Firebase")
+        database.getReference("devices").child(deviceId).child("lanKeyRequests").child(uid)
+            .setValue(ServerValue.TIMESTAMP).await()
     }
 
     override suspend fun sendCommand(deviceId: String, action: DeviceAction): Result<String> {
