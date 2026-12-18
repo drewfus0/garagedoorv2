@@ -39,6 +39,9 @@
     },
     "devices": {
       "<deviceUid>": "<deviceId>"
+    },
+    "deviceOwners": {
+      "<deviceId>": "<deviceUid>"
     }
   },
   "deviceDirectory": {
@@ -95,6 +98,7 @@
 
 ### Security Invariants
 - `/accessControl` root and `/accessControl/devices` are non-readable by all clients. Global admins may **create** a mapping `/accessControl/devices/{deviceUid}: "<6 lowercase hex device ID>"` (device enrollment) or **delete** one (retiring a device), but never repoint an existing mapping. Nobody else can write there.
+- **One account per device ID:** `/accessControl/deviceOwners/{deviceId}: "<deviceUid>"` is the reverse index, readable and writable only by global admins. A mapping can only be created in the same update that makes its uid the owner, and an owner entry must always point at a uid whose mapping is that device ID. So a second account can't be mapped to an owned device ID. Re-enrolling a board swaps the owner in one update that also deletes the old account's mapping; retiring deletes the mapping and the owner together. Mappings created before this rule need their owner entry added once (console), or a duplicate could still be created for them.
 - **Global Admins** (`accessControl/users/{uid} === true` or `role === "admin"`) can read all `/devices` (including `localSecret`), write any command to `/devices/{deviceId}/command`, manage all users in `/accessControl/users` (except self-deletion/self-demotion), and manage `/accessRequests`.
 - **Per-Device Members** (`accessControl/users/{uid}/role === "member"`) have a hierarchical access level per device under `devices/{deviceId}`:
   - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, `localToggle`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
@@ -138,7 +142,7 @@ All responses use `Content-Type: application/json`.
 | Method | Path | Auth | Description |
 | :--- | :--- | :---: | :--- |
 | `GET` | `/api/v1/info` | No | `{ deviceId, name, firmwareVersion, apiVersion, mode, enrolled }` (`enrolled`: has a Firebase login; 2.1.0-alpha.3+) |
-| `GET` | `/api/v1/setup/secret` | No | `{ deviceId, localSecret }`, only while the device is in AP setup mode, the client is on its setup network (`192.168.4.x`), and the device is not enrolled. Otherwise `403 not_in_setup`. Trust on first use: joining the setup network needs its WPA2 password. |
+| `GET` | `/api/v1/setup/secret` | No | `{ deviceId, localSecret }`, only to a client connected through the setup network (`GarageDoor-<id>`, the request arrives on `192.168.4.1`) of a device that is not enrolled. Otherwise `403 not_in_setup`. Trust on first use: joining the setup network needs its WPA2 password. |
 | `GET` | `/api/v1/challenge` | No | `{ nonce, expiresInSec }` |
 | `GET` | `/api/v1/status` | HMAC | `{ doorState, uptimeSec, freeHeap, rssi, ssid, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
 | `POST` | `/api/v1/toggle` | HMAC | Triggers 300 ms relay pulse. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |
@@ -148,6 +152,26 @@ All responses use `Content-Type: application/json`.
 | `DELETE` | `/api/v1/wifi/networks` | HMAC | Body `{ ssid }`. Deletes saved WiFi network. |
 | `POST` | `/api/v1/device` | HMAC | Body `{ name?, sensorInverted?, firebaseEmail?, firebasePassword?, firebaseDbUrl?, firebaseApiKey? }`. All fields are validated (types, lengths, `https://` URL) before anything changes. If saving fails, nothing changes and it returns `500 save_failed`. |
 | `POST` | `/api/v1/ota/update` | HMAC | Schedules verified OTA update from hardcoded manifest URL. |
+
+### Setup Network
+
+- The WPA2 setup AP `GarageDoor-<deviceId>` (`192.168.4.1`, captive portal) runs in AP fallback, as before, and
+  also **next to the home WiFi while the device is not enrolled** (no complete Firebase login). That lets a board
+  that was reset with "keep WiFi", or whose enrollment was abandoned, be adopted again. It stops as soon as the
+  device has a Firebase login.
+- `enrolled` in `/api/v1/info` and the setup AP use the same test: API key, database URL, email and password all set.
+
+### Factory Reset (touch pad, GPIO13)
+
+| Hold | LED while holding | On release |
+| :--- | :--- | :--- |
+| < 3 s | normal | nothing |
+| 3 to 10 s | solid | Forget the Firebase login, generate a new `localSecret`, keep WiFi, name and sensor polarity; reboot |
+| 10 to 30 s | fast blink | Delete every config file (WiFi, secrets, settings); reboot to defaults |
+| > 30 s | off | nothing (treated as a stuck or wet pad) |
+
+Bench builds refill empty values from the `BOOTSTRAP_*` settings in `secrets.h` on the next boot. The old Firebase
+account stays mapped until the board is enrolled again (which replaces it) or an admin retires it.
 
 ### mDNS Service Advertisement
 

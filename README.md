@@ -92,13 +92,18 @@ pio run -e lolin_d32_pro
 2. **Enroll it from the Android app** (admins only): Dashboard > Add device (the circled +). The app joins the
    setup network, reads the device's LAN secret (an unenrolled device only shares it with setup-network clients),
    gives it your home WiFi, finds it on the LAN, creates a Firebase login for it with a generated password, maps
-   the account to the device ID in `/accessControl/devices`, sends the login to the device, and waits until it is
-   online. Then grant family members access under Manage Users.
+   the account to the device ID in `/accessControl/devices` (plus its `/accessControl/deviceOwners` entry), sends the
+   login to the device, waits until it is online, and then rotates the LAN secret it handed out during setup. Then
+   grant family members access under Manage Users.
+3. **Re-enrolling or wiping a board:** hold the touch pad on GPIO13 (see `docs/HARDWARE.md`). Let go after 3 s (LED
+   solid) to forget the Firebase login and LAN secret but keep WiFi; the device keeps its setup network up next to
+   the home WiFi until it is enrolled again. Let go after 10 s (LED fast blink) to wipe everything. Enrolling the same
+   board again replaces its old Firebase account's mapping.
 
 The web app can't do this: an HTTPS page can't call a device's plain-HTTP LAN address.
 
 Manual fallback (no Android): create the account in the Firebase console, add `/accessControl/devices/<uid>` =
-`"<deviceId>"`, and push the login over the LAN:
+`"<deviceId>"` and `/accessControl/deviceOwners/<deviceId>` = `"<uid>"`, and push the login over the LAN:
 ```bash
 ./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
 ```
