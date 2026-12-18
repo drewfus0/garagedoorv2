@@ -156,4 +156,62 @@ class LocalApiClientTest {
         assertTrue(scanRes is LocalCallResult.Success)
         assertEquals(-65, (scanRes as LocalCallResult.Success).value[0].rssi)
     }
+
+    @Test
+    fun getInfoParsesEnrolledFlagAndToleratesOlderFirmware() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"deviceId":"9cba9d","mode":"ap","enrolled":false}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"deviceId":"8f55fa","mode":"sta"}"""))
+        assertEquals(false, (client.getInfo(endpoint) as LocalCallResult.Success).value.enrolled)
+        assertEquals(null, (client.getInfo(endpoint) as LocalCallResult.Success).value.enrolled)
+    }
+
+    @Test
+    fun getSetupSecretIsUnsignedAndReportsNotInSetup() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"deviceId":"9cba9d","localSecret":"$secret"}""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(403)
+                .setBody("""{"error":"not_in_setup","message":"The secret is only shown to setup-network clients"}""")
+        )
+
+        val ok = client.getSetupSecret(endpoint)
+        assertTrue(ok is LocalCallResult.Success)
+        assertEquals(secret, (ok as LocalCallResult.Success).value.localSecret)
+        val req = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("/api/v1/setup/secret", req.path)
+        assertEquals(null, req.getHeader("X-Signature"))
+
+        val refused = client.getSetupSecret(endpoint)
+        assertTrue(refused is LocalCallResult.Error)
+        assertTrue((refused as LocalCallResult.Error).message.contains("setup-network"))
+    }
+
+    @Test
+    fun configureCloudSignsTheLoginPayloadAndOmitsNullName() = runTest {
+        val nonce = "4".repeat(32)
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"nonce":"$nonce","expiresInSec":15}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"updated"}"""))
+
+        val res = client.configureCloud(
+            endpoint,
+            secret,
+            CloudConfigRequestDto(
+                firebaseApiKey = "key",
+                firebaseDbUrl = "https://db.example",
+                firebaseEmail = "garage-9cba9d-abcdef@devices.p.firebaseapp.com",
+                firebasePassword = "pw"
+            )
+        )
+        assertTrue(res is LocalCallResult.Success)
+        server.takeRequest(1, TimeUnit.SECONDS)  // challenge
+        val post = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("POST", post.method)
+        assertEquals("/api/v1/device", post.path)
+        val body = post.body.readUtf8()
+        assertFalse(body.contains("\"name\""))
+        assertTrue(body.contains("\"firebaseEmail\":\"garage-9cba9d-abcdef@devices.p.firebaseapp.com\""))
+        val expected = HmacSigner.signRequest(secret, "POST", "/api/v1/device", nonce, body)
+        assertEquals(expected, post.getHeader("X-Signature"))
+    }
 }

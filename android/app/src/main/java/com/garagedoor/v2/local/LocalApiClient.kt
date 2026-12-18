@@ -263,6 +263,38 @@ class LocalApiClient(
             DeviceUpdateRequestDto(name = name, sensorInverted = sensorInverted)
         ) { }
 
+    /**
+     * Reads the LAN secret of an unenrolled device from its setup network (unsigned). The device
+     * answers 403 `not_in_setup` on the home LAN or once it is enrolled.
+     */
+    suspend fun getSetupSecret(endpoint: LanEndpoint): LocalCallResult<SetupSecretDto> =
+        withContext(ioDispatcher) {
+            try {
+                val url = buildUrl(endpoint, listOf("api", "v1", "setup", "secret"))
+                val req = Request.Builder().url(url).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = runCatching { gson.fromJson(raw, SimpleStatusDto::class.java) }.getOrNull()
+                        return@withContext LocalCallResult.Error(err?.message ?: err?.error ?: "HTTP ${resp.code}")
+                    }
+                    val dto = gson.fromJson(raw, SetupSecretDto::class.java)
+                        ?: return@withContext LocalCallResult.Error("Empty setup response")
+                    LocalCallResult.Success(dto)
+                }
+            } catch (e: Exception) {
+                LocalCallResult.Error(e.message ?: "Network error")
+            }
+        }
+
+    /** Gives the device its name and Firebase login. Idempotent, so a retry after a lost reply is safe. */
+    suspend fun configureCloud(
+        endpoint: LanEndpoint,
+        secret: String,
+        request: CloudConfigRequestDto
+    ): LocalCallResult<Unit> =
+        executeSigned(endpoint, secret, "POST", listOf("api", "v1", "device"), request) { }
+
     override suspend fun triggerOta(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit> =
         executeSigned(endpoint, secret, "POST", listOf("api", "v1", "ota", "update"), emptyMap<String, String>()) { }
 }

@@ -103,6 +103,18 @@ class NsdDiscoveryManager(context: Context) {
         }
     }
 
+    /**
+     * Restarts discovery without changing the client count, e.g. after the phone moved from a
+     * device's setup network back to the home WiFi. No-op when nobody is discovering.
+     */
+    @Synchronized
+    fun restart() {
+        if (activeClients <= 0) return
+        stopDiscoveryInternal()
+        activeClients--
+        start()
+    }
+
     @Synchronized
     fun stop() {
         if (activeClients <= 0) return

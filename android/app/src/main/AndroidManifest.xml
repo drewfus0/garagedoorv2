@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Add device: ask the system to join a controller's GarageDoor-<id> setup network -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Self-update: install newer APKs published on the website (user still confirms each install) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

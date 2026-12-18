@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -63,6 +64,7 @@ fun DashboardScreen(
     onCloudAction: (GarageDevice, DeviceAction) -> Unit,
     onOpenConfig: (String) -> Unit,
     onOpenUsers: () -> Unit,
+    onOpenAddDevice: () -> Unit,
     onRequestDoorAccess: (String, String, String?, DeviceAccessLevel?) -> Unit,
     onCancelOwnRequest: () -> Unit,
     onSignOut: () -> Unit,
@@ -121,6 +123,7 @@ fun DashboardScreen(
     val allowedAccess = (state.selfAccess as? SelfAccessState.Allowed)?.access
     val canManageUsers = !state.offlineLanMode && allowedAccess?.canManageAnyUsers == true
     val canRequestDoor = !state.offlineLanMode && allowedAccess != null && !allowedAccess.isAdmin
+    val canAddDevice = !state.offlineLanMode && allowedAccess?.isAdmin == true
 
     if (showRequestDoorDialog && allowedAccess != null) {
         var selectedDeviceId by remember { mutableStateOf(state.deviceDirectory.firstOrNull()?.id) }
@@ -208,6 +211,11 @@ fun DashboardScreen(
                     if (canRequestDoor) {
                         IconButton(onClick = { showRequestDoorDialog = true }) {
                             Icon(Icons.Filled.Add, contentDescription = "Request Door Access")
+                        }
+                    }
+                    if (canAddDevice) {
+                        IconButton(onClick = onOpenAddDevice) {
+                            Icon(Icons.Filled.AddCircle, contentDescription = "Add Device")
                         }
                     }
                     if (canManageUsers) {

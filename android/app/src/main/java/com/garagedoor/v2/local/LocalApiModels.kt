@@ -9,7 +9,26 @@ data class DeviceInfoDto(
     @SerializedName("name") val name: String = "",
     @SerializedName("firmwareVersion") val firmwareVersion: String = "",
     @SerializedName("apiVersion") val apiVersion: Int = 1,
-    @SerializedName("mode") val mode: String = "sta"
+    @SerializedName("mode") val mode: String = "sta",
+    // Firmware 2.1.0-alpha.3+: true once the device holds a Firebase login. Older firmware omits it.
+    @SerializedName("enrolled") val enrolled: Boolean? = null
+)
+
+/** `GET /api/v1/setup/secret`: only served to setup-network clients of an unenrolled device. */
+@Keep
+data class SetupSecretDto(
+    @SerializedName("deviceId") val deviceId: String = "",
+    @SerializedName("localSecret") val localSecret: String = ""
+)
+
+/** `POST /api/v1/device` fields that give the device its name and Firebase login (Gson omits nulls). */
+@Keep
+data class CloudConfigRequestDto(
+    @SerializedName("name") val name: String? = null,
+    @SerializedName("firebaseApiKey") val firebaseApiKey: String,
+    @SerializedName("firebaseDbUrl") val firebaseDbUrl: String,
+    @SerializedName("firebaseEmail") val firebaseEmail: String,
+    @SerializedName("firebasePassword") val firebasePassword: String
 )
 
 @Keep

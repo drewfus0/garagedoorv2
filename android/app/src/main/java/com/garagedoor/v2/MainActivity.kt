@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.garagedoor.v2.data.SelfAccessState
+import com.garagedoor.v2.enroll.AddDeviceScreen
 import com.garagedoor.v2.ui.AllowlistScreen
 import com.garagedoor.v2.ui.AuthScreen
 import com.garagedoor.v2.ui.DashboardScreen
@@ -113,6 +114,10 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
             )
         }
 
+        state.showAddDevice && (state.selfAccess as? SelfAccessState.Allowed)?.access?.isAdmin == true -> {
+            AddDeviceScreen(onClose = vm::closeAddDevice)
+        }
+
         state.showUserManagement && state.selfAccess is SelfAccessState.Allowed -> {
             val allowed = state.selfAccess as SelfAccessState.Allowed
             UserManagementScreen(
@@ -140,6 +145,7 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 onCloudAction = vm::requestCloudAction,
                 onOpenConfig = vm::openDeviceConfig,
                 onOpenUsers = vm::openUserManagement,
+                onOpenAddDevice = vm::openAddDevice,
                 onRequestDoorAccess = vm::submitAccessRequest,
                 onCancelOwnRequest = vm::cancelAccessRequest,
                 onSignOut = {

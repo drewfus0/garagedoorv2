@@ -42,6 +42,7 @@ data class GarageUiState(
     val allUsers: List<UserAccessRecord> = emptyList(),
     val accessRequests: List<AccessRequestRecord> = emptyList(),
     val showUserManagement: Boolean = false,
+    val showAddDevice: Boolean = false,
     val isUserActionBusy: Boolean = false,
     val cooldownUntilByDevice: Map<String, Long> = emptyMap(),
     val isSigningIn: Boolean = false,
@@ -75,7 +76,8 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                         user = user,
                         authError = null,
                         offlineLanMode = if (user != null) false else it.offlineLanMode,
-                        showUserManagement = if (user == null) false else it.showUserManagement
+                        showUserManagement = if (user == null) false else it.showUserManagement,
+                        showAddDevice = if (user == null) false else it.showAddDevice
                     )
                 }
             }
@@ -270,6 +272,14 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeUserManagement() {
         _uiState.update { it.copy(showUserManagement = false) }
+    }
+
+    fun openAddDevice() {
+        _uiState.update { it.copy(showAddDevice = true) }
+    }
+
+    fun closeAddDevice() {
+        _uiState.update { it.copy(showAddDevice = false) }
     }
 
     fun submitAccessRequest(
