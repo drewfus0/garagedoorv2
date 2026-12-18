@@ -130,6 +130,22 @@
 - **`localToggle`** is the latest toggle received over the LAN API (`POST /api/v1/toggle`), written by the device after the pulse: `status` (`executed` or `cooldown`), the requester's IP in `from`, `atSec`, and `uid` when the caller used a per-user LAN key (absent for the shared `localSecret`). A newer LAN toggle replaces it.
 - **`lanKeyRequests/{uid}`** can be written only by that user, only as `now`, and only with a grant on the device (or as an admin); the device reads and deletes them. **`lanKeys/{uid}`** is written only by the device (64 lowercase hex) and readable only by that uid (and admins). See "Per-User LAN Keys".
 
+### Device Stream (firmware 2.1.0-alpha.17+)
+
+The device keeps one SSE stream open on `/devices/{deviceId}` (earlier firmware: `/devices/{deviceId}/command`
+only). Events are routed by path (`command_guard_stream_route()`):
+
+| Path | Handling |
+| :--- | :--- |
+| `/` (put on every connect, or a patch) | each child below is routed the same way; a put also triggers a LAN key re-check |
+| `/command` | a whole command object, checked by `command_guard_evaluate()` (duplicate id, 30 s staleness) as before |
+| `/command/<field>` | ignored: commands are written whole and a partial one never runs |
+| `/lanKeyRequests`, `/lanKeyRequests/<uid>` | queued for an access check (no polling) |
+| anything else | the device's own writes echoing back; ignored |
+
+Because every (re)connect delivers the whole node, nothing is missed while the stream is down; an old
+`command` in it is rejected as stale exactly as before.
+
 ### Per-User LAN Keys (LAN API v2, firmware 2.1.0-alpha.9+)
 
 Each user gets their own LAN key, issued by the device after it checks that user's access in
@@ -137,7 +153,7 @@ Each user gets their own LAN key, issued by the device after it checks that user
 
 1. **Request.** The app writes `/devices/{deviceId}/lanKeyRequests/{uid}: <server timestamp>`. Rules allow
    this only for the user themselves, and only with a grant on that device or as a global admin.
-2. **Check.** The device polls `lanKeyRequests` every 30 s, then reads
+2. **Check.** The request reaches the device as an event on its stream (see "Device Stream"); it then reads
    `/accessControl/users/{uid}/role` and `/accessControl/users/{uid}/devices/{deviceId}`. A device may
    read any user's `role` and any user's grant on *itself*, nothing else (no emails, no other devices).
    Level = `admin` if role is admin, else the grant. Legacy `true` admins have no `role`, so they get no
@@ -145,9 +161,11 @@ Each user gets their own LAN key, issued by the device after it checks that user
 3. **Issue.** It stores `{uid, level, key}` in `/lan_keys.json` (up to 32 users), writes the key to
    `/devices/{deviceId}/lanKeys/{uid}` (readable only by that uid, and by admins through their read of
    `/devices`), and deletes the request.
-4. **Re-check.** Every stored key is re-checked at boot, every 5 minutes, and immediately on a
-   `lan_recheck` command. No access any more: the key is deleted on the device and in RTDB. Lower or
-   higher level: the stored level changes, the key stays. A read that fails keeps the current key.
+4. **Re-check.** Every stored key is re-checked at boot, whenever the stream (re)connects, immediately on
+   a `lan_recheck` command, and hourly as a safety net. No access any more: the key is deleted on the
+   device and in RTDB. Lower or higher level: the stored level changes, the key stays. A read that fails
+   keeps the current key and is retried 30 s later. Published keys the device no longer holds (e.g. after
+   a factory reset) are deleted from `lanKeys` after each re-check.
 5. **Revocation trigger.** Both apps send `lan_recheck` (admins and `manage_users` on that device) to
    every device where a change lowered someone's level or removed it, including admin demotion
    (`devicesNeedingLanRecheck` in `web/src/users.ts` and `SecretRotation.kt`). The device acks

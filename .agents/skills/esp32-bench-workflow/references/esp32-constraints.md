@@ -33,7 +33,7 @@ Reference notes for the LOLIN D32 PRO v2.0.0 (`lolin_d32_pro`) firmware. Wiring 
 - TLS is mbedTLS through `WiFiClientSecure` with the pinned Root CAs from `src/root_certs.h` (`setCACert`). Never call
   `setInsecure()`. Certificate validity is checked against the system clock, so nothing TLS starts before NTP sync.
 - `setHandshakeTimeout(15)` bounds a stalled handshake (the core's default is 120 s, which would freeze `loop()`).
-- **Two TLS sessions (since 2.1.0-alpha.4):** `streamSsl` holds the command SSE stream open permanently while
+- **Two TLS sessions (since 2.1.0-alpha.4):** `streamSsl` holds the device SSE stream (`/devices/<id>`: commands and LAN key requests, routed by path since 2.1.0-alpha.17) open permanently while
   `restSsl` carries auth and all writes (~45 KB heap each). `app.loop()` services both; after a token refresh the
   library reconnects the stream with the new token by itself (`AsyncClientClass` compares `auth_ts`). The stream is
   only closed for OTA (`gCloud.stop()`) and on WiFi loss.

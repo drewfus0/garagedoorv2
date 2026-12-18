@@ -66,16 +66,16 @@ The device can read a user's role and that user's grant on itself, but not email
 
 ### Device behaviour
 
-1. Every 30 s, read `lanKeyRequests`. For each uid, read its role and its grant on this device. The level is `admin` for an admin role, otherwise the grant.
+1. Key requests arrive as events on the device's stream, which covers `/devices/{id}` since 2.1.0-alpha.17 (earlier builds polled every 30 s). For each uid, read its role and its grant on this device. The level is `admin` for an admin role, otherwise the grant.
 2. If there's no access, delete any stored key, both on the device and in `lanKeys`. With access and no key, generate one, save `{uid, level, key}` to flash, publish it, and delete the request. With access and an existing key, update the stored level if it changed, and republish the key if the user asked for it.
-3. Re-check every stored key at boot, every 5 minutes, and immediately on a `lan_recheck` command. A failed read keeps the current key, so a network blip doesn't lock anyone out.
+3. Re-check every stored key at boot, whenever the stream reconnects, immediately on a `lan_recheck` command, and hourly as a safety net. A failed read keeps the current key, so a network blip doesn't lock anyone out, and is retried 30 s later.
 4. A failed flash write rolls back that one entry in memory, so a key never works unless it is on flash. A factory reset deletes every key.
 
 Up to 32 users fit; the table takes about 6 KB of RAM and a small file in LittleFS.
 
 ### Revocation
 
-When an app lowers or removes someone's access, including demoting an admin, it sends `lan_recheck` to each affected device. The device revokes or downgrades that user's key within seconds. If the command is lost, the 5-minute re-check catches it. This is the same pattern as `rotate_secret` today, and both commands are sent where both apply.
+When an app lowers or removes someone's access, including demoting an admin, it sends `lan_recheck` to each affected device. The device revokes or downgrades that user's key within seconds. If the command is lost, the next stream reconnect or the hourly re-check catches it. This is the same pattern as `rotate_secret` today, and both commands are sent where both apply.
 
 ### LAN request format
 
@@ -183,11 +183,11 @@ RTDB rules have no `numChildren()`, so a "max 4 outstanding" cap would need fixe
 
 ## Trade-offs
 
-The gains come mostly from Proposal A; its main cost is the device's extra Firebase reads: one poll every 30 s plus two reads per user per re-check.
+The gains come mostly from Proposal A; its main cost is two Firebase reads per user per check; with the stream there is no polling while nothing changes.
 
 | Proposal | Pros | Cons |
 | --- | --- | --- |
-| A: per-user LAN keys | Revoking one user affects no one else; `toggle` users get LAN control; LAN API enforces levels; `localToggle` records the uid; the device checks access itself, so stale data can only deny; rotation logic in two clients goes away | More firmware (key table, polling, write-back); revocation waits for the device to be online (and up to 5 minutes if a `lan_recheck` is lost); admins can read everyone's keys; legacy `true` admins get no key |
+| A: per-user LAN keys | Revoking one user affects no one else; `toggle` users get LAN control; LAN API enforces levels; `localToggle` records the uid; the device checks access itself, so stale data can only deny; rotation logic in two clients goes away | More firmware (key table, stream routing, write-back); revocation waits for the device to be online (and up to an hour if a `lan_recheck` is lost); admins can read everyone's keys; legacy `true` admins get no key |
 | B: retire localSecret | No long-lived shared credential; a real recovery path replaces UART reflashing | Factory reset is a physical attack surface (anyone at the board can wipe it, though not open the door); setup token is a second code path during migration |
 | C: self-registering adoption | Web can adopt; any client can resume; no orphaned accounts; the device password never leaves the device; no writes outside an admin window | Firebase config compiled into firmware; device needs Auth REST sign-up code; sticker password must be typed into the app; a stale invite window is a short spoofing window that the proof check closes |
 
