@@ -241,6 +241,7 @@ class FirebaseDataSource(
                             val meta = child.child("meta")
                             val state = child.child("state")
                             val ack = child.child("commandAck")
+                            val command = child.child("command")
                             CloudDeviceSnapshot(
                                 id = id,
                                 name = meta.child("name").getValue(String::class.java),
@@ -252,6 +253,10 @@ class FirebaseDataSource(
                                 ssid = state.child("ssid").getValue(String::class.java),
                                 lastAckStatus = ack.child("status").getValue(String::class.java),
                                 lastAckAtSec = ack.child("handledAtSec").getValue(Long::class.java),
+                                lastAckId = ack.child("id").getValue(String::class.java),
+                                lastCommandId = command.child("id").getValue(String::class.java),
+                                lastCommandBy = command.child("requestedBy").getValue(String::class.java),
+                                localToggle = parseLocalToggle(child.child("localToggle")),
                                 localSecret = child.child("localSecret").getValue(String::class.java),
                                 accessLevel = DeviceAccessLevel.MANAGE_USERS
                             )
@@ -336,9 +341,23 @@ class FirebaseDataSource(
                     updateSnapshot(deviceId, level) { cur ->
                         cur.copy(
                             lastAckStatus = ack.child("status").getValue(String::class.java),
-                            lastAckAtSec = ack.child("handledAtSec").getValue(Long::class.java)
+                            lastAckAtSec = ack.child("handledAtSec").getValue(Long::class.java),
+                            lastAckId = ack.child("id").getValue(String::class.java)
                         )
                     }
+                }
+
+                listenSubnode(baseRef.child("command")) { command ->
+                    updateSnapshot(deviceId, level) { cur ->
+                        cur.copy(
+                            lastCommandId = command.child("id").getValue(String::class.java),
+                            lastCommandBy = command.child("requestedBy").getValue(String::class.java)
+                        )
+                    }
+                }
+
+                listenSubnode(baseRef.child("localToggle")) { lt ->
+                    updateSnapshot(deviceId, level) { cur -> cur.copy(localToggle = parseLocalToggle(lt)) }
                 }
 
                 if (level.canOtaReboot) {
@@ -641,5 +660,12 @@ class FirebaseDataSource(
         )
         database.reference.updateChildren(updates).await()
         Unit
+    }
+
+    private fun parseLocalToggle(snap: DataSnapshot): LocalToggleRecord? {
+        val status = snap.child("status").getValue(String::class.java) ?: return null
+        val from = snap.child("from").getValue(String::class.java) ?: return null
+        val atSec = snap.child("atSec").getValue(Long::class.java) ?: return null
+        return LocalToggleRecord(status = status, from = from, atSec = atSec)
     }
 }

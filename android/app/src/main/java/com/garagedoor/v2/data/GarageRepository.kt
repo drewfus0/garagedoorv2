@@ -114,7 +114,12 @@ class GarageRepository(
                     lastAckStatus = cloud?.lastAckStatus,
                     localSecret = resolvedSecret,
                     sensorInverted = cachedLan?.dto?.sensorInverted ?: false,
-                    accessLevel = cloud?.accessLevel ?: DeviceAccessLevel.MANAGE_USERS
+                    accessLevel = cloud?.accessLevel ?: DeviceAccessLevel.MANAGE_USERS,
+                    lastAckAtSec = cloud?.lastAckAtSec,
+                    lastAckId = cloud?.lastAckId,
+                    lastCommandId = cloud?.lastCommandId,
+                    lastCommandBy = cloud?.lastCommandBy,
+                    localToggle = cloud?.localToggle
                 )
             }.sortedBy { it.name.lowercase() }
 

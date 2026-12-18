@@ -45,6 +45,8 @@ data class GarageUiState(
     val showAddDevice: Boolean = false,
     val isUserActionBusy: Boolean = false,
     val cooldownUntilByDevice: Map<String, Long> = emptyMap(),
+    /** When this phone last toggled each device over the LAN (epoch ms), to label it "you" in the feed. */
+    val ownLanToggleAtMs: Map<String, Long> = emptyMap(),
     val isSigningIn: Boolean = false,
     val authError: String? = null,
     val statusMessage: String? = null,
@@ -489,7 +491,16 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
             when (val outcome = repo.toggleDoor(device, allowCloudFallback = allowCloud)) {
                 is ToggleOutcome.Success -> {
                     val via = if (outcome.route == ControlRoute.LAN_DIRECT) "LAN Direct" else "Firebase Cloud"
-                    _uiState.update { it.copy(statusMessage = "${device.name}: toggled via $via") }
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "${device.name}: toggled via $via",
+                            ownLanToggleAtMs = if (outcome.route == ControlRoute.LAN_DIRECT) {
+                                it.ownLanToggleAtMs + (device.id to System.currentTimeMillis())
+                            } else {
+                                it.ownLanToggleAtMs
+                            }
+                        )
+                    }
                 }
                 is ToggleOutcome.Cooldown -> {
                     _uiState.update {

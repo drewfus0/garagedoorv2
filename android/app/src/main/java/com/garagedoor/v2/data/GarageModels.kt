@@ -89,6 +89,13 @@ sealed class SelfAccessState {
     data class Error(val message: String) : SelfAccessState()
 }
 
+/** `/devices/{id}/localToggle`: the latest toggle the device received over its LAN API. */
+data class LocalToggleRecord(
+    val status: String,
+    val from: String,
+    val atSec: Long
+)
+
 data class CloudDeviceSnapshot(
     val id: String,
     val name: String? = null,
@@ -100,6 +107,10 @@ data class CloudDeviceSnapshot(
     val ssid: String? = null,
     val lastAckStatus: String? = null,
     val lastAckAtSec: Long? = null,
+    val lastAckId: String? = null,
+    val lastCommandId: String? = null,
+    val lastCommandBy: String? = null,
+    val localToggle: LocalToggleRecord? = null,
     val localSecret: String? = null,
     val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
 )
@@ -117,7 +128,12 @@ data class GarageDevice(
     val lastAckStatus: String?,
     val localSecret: String?,
     val sensorInverted: Boolean = false,
-    val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
+    val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS,
+    val lastAckAtSec: Long? = null,
+    val lastAckId: String? = null,
+    val lastCommandId: String? = null,
+    val lastCommandBy: String? = null,
+    val localToggle: LocalToggleRecord? = null
 ) {
     val canUseLan: Boolean get() = lanEndpoint != null && !localSecret.isNullOrBlank()
 

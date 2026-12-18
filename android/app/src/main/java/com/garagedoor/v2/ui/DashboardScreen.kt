@@ -50,11 +50,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.garagedoor.v2.data.DeviceAccessLevel
 import com.garagedoor.v2.data.DeviceAction
 import com.garagedoor.v2.data.DoorState
 import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.data.SelfAccessState
+import com.garagedoor.v2.data.ToggleActivity
+import com.garagedoor.v2.data.ToggleEvent
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -121,6 +124,10 @@ fun DashboardScreen(
     }
 
     val allowedAccess = (state.selfAccess as? SelfAccessState.Allowed)?.access
+    // Names of other users are only known to viewers who can list users (admins, managers).
+    val userNames = remember(state.allUsers) {
+        state.allUsers.associate { u -> u.uid to u.displayName.ifBlank { u.email }.ifBlank { "another user" } }
+    }
     val canManageUsers = !state.offlineLanMode && allowedAccess?.canManageAnyUsers == true
     val canRequestDoor = !state.offlineLanMode && allowedAccess != null && !allowedAccess.isAdmin
     val canAddDevice = !state.offlineLanMode && allowedAccess?.isAdmin == true
@@ -307,8 +314,15 @@ fun DashboardScreen(
                 }
                 items(state.devices, key = { it.id }) { device ->
                     val coolingDown = (state.cooldownUntilByDevice[device.id] ?: 0L) > System.currentTimeMillis()
+                    val recentToggle = ToggleActivity.latest(
+                        device = device,
+                        myUid = state.user?.uid,
+                        ownLanToggleAtMs = state.ownLanToggleAtMs[device.id],
+                        userNames = userNames
+                    )
                     DeviceCard(
                         device = device,
+                        recentToggle = recentToggle,
                         coolingDown = coolingDown,
                         offlineLanMode = state.offlineLanMode,
                         allowCloudActions = !state.offlineLanMode && state.user != null,
@@ -328,6 +342,7 @@ fun DashboardScreen(
 @Composable
 private fun DeviceCard(
     device: GarageDevice,
+    recentToggle: ToggleEvent?,
     coolingDown: Boolean,
     offlineLanMode: Boolean,
     allowCloudActions: Boolean,
@@ -424,6 +439,8 @@ private fun DeviceCard(
                 )
             }
 
+            RecentToggleBanner(device.id, recentToggle)
+
             device.ip?.let { ip ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -476,6 +493,38 @@ private fun DeviceCard(
                     Text("Rotate LAN Secret")
                 }
             }
+        }
+    }
+}
+
+/**
+ * Shows who toggled the door for [ToggleActivity.SHOW_MS] after each new successful toggle. Each event is
+ * shown once, and only if it just happened, so opening the app doesn't replay an old toggle.
+ */
+@Composable
+private fun RecentToggleBanner(deviceId: String, event: ToggleEvent?) {
+    val shownKeys = remember(deviceId) { mutableSetOf<String>() }
+    var visible by remember(deviceId) { mutableStateOf<ToggleEvent?>(null) }
+    LaunchedEffect(deviceId, event?.key) {
+        val e = event ?: return@LaunchedEffect
+        if (!shownKeys.add(e.key) || !ToggleActivity.isFresh(e)) return@LaunchedEffect
+        visible = e
+        delay(ToggleActivity.SHOW_MS)
+        if (visible?.key == e.key) visible = null
+    }
+    visible?.let { e ->
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "✓ ${e.label}",
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
         }
     }
 }
