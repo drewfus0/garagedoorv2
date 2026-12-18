@@ -80,11 +80,8 @@ private:
     bool wasStaConnected_ = false;
     String lastPublishedIp_;
     bool ackPending_ = false;
-    bool ackImmediate_ = false;
-    uint32_t ackQueuedAtMs_ = 0;
     String pendingAckId_;
     String pendingAckStatus_;
-    uint32_t restFinishedAtMs_ = 0;
     uint32_t lastHeartbeatMs_ = 0;
     uint32_t bootEpochSec_ = 0;
 

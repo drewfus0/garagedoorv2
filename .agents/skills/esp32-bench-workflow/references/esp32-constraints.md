@@ -31,10 +31,14 @@ Reference notes for the LOLIN D32 PRO v2.0.0 (`lolin_d32_pro`) firmware. Wiring 
 - TLS is mbedTLS through `WiFiClientSecure` with the pinned Root CAs from `src/root_certs.h` (`setCACert`). Never call
   `setInsecure()`. Certificate validity is checked against the system clock, so nothing TLS starts before NTP sync.
 - `setHandshakeTimeout(15)` bounds a stalled handshake (the core's default is 120 s, which would freeze `loop()`).
-- The one-TLS-session-at-a-time flow from the ESP8266 build is kept: `CloudClient` pauses `streamSsl` (SSE) before
-  `restSsl` writes or token refresh. The ESP32 has the heap to hold both, so this could be simplified later, but it
-  is the proven ordering for acks and writes.
-- **Debounced `commandAck`:** Toggle/cooldown/stale acks wait `2500 ms` (`ACK_DEBOUNCE_MS`) of quiet time before pausing SSE, keeping the SSE stream continuously hot during rapid ~1 s cloud taps. (`ota_scheduled`, `rebooting` and `secret_rotated` acks flush immediately.)
+- **Two TLS sessions (since 2.1.0-alpha.4):** `streamSsl` holds the command SSE stream open permanently while
+  `restSsl` carries auth and all writes (~45 KB heap each). `app.loop()` services both; after a token refresh the
+  library reconnects the stream with the new token by itself (`AsyncClientClass` compares `auth_ts`). The stream is
+  only closed for OTA (`gCloud.stop()`) and on WiFi loss.
+- **Immediate `commandAck`:** acks are written as soon as the relay pulse ends and the previous batch of writes has
+  finished. A newer ack replaces one still queued (single slot), so rapid taps report the latest outcome.
+- A command arriving inside `app.loop()` can be followed, in the same call, by I/O on the REST session before
+  `syncRelayOutput()` drives the pin. That can delay a pulse but never shortens it (see "Full-length pulse").
 - **Config durability:** `ConfigStore::save()` writes `/config.tmp`, moves the current `/config.json` to `/config.bak`, then promotes the temp file. `load()` tries `/config.json`, `/config.tmp`, then `/config.bak`; only if all are unreadable does it keep the broken file as `/config.corrupt` and start from defaults (which generates a new `localSecret`). Config mutations roll back in memory when the save fails (`saveOrRollback`).
 - **Anti-Replay Persistence:** `ConfigStore::saveLastHandledCommandId` writes only `/last_cmd.txt` instead of re-serializing all of `/config.json` on every toggle.
 - **Real-Time Relay Guard:** `CloudClient::loop()` returns immediately while `relay_controller_is_energized()` is `true`, so no new TLS handshake starts during a pulse and the pulse is never stretched.

@@ -17,10 +17,6 @@ namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L; // Nov 2023
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t REBOOT_DELAY_MS = 1500U;
-constexpr uint32_t STREAM_REOPEN_DELAY_MS = 50U;
-// Debounce toggle commandAcks so rapid taps (e.g. open -> stop -> reverse at ~1s cadence)
-// keep the SSE stream continuously open instead of tearing down TLS on every tap.
-constexpr uint32_t ACK_DEBOUNCE_MS = 2500U;
 constexpr uint32_t SECRET_RETRY_BACKOFF_MS = 30000U;
 // Bounds a stalled TLS handshake (the ESP32 default is 120 s, which would freeze loop()).
 constexpr int TLS_HANDSHAKE_TIMEOUT_SEC = 15;
@@ -214,8 +210,9 @@ void CloudClient::startFirebase() {
     impl_ = new Impl();
 
     // Pin Root CAs (mbedTLS checks validity against the NTP-synced clock); never setInsecure().
-    // The one-TLS-session-at-a-time flow (pause SSE for writes) is kept from the ESP8266 build,
-    // where heap forced it; it is proven on hardware and keeps write/ack ordering unchanged.
+    // Two TLS sessions stay open side by side (~45 KB each): streamSsl carries the command SSE
+    // stream, restSsl carries auth and writes. app.loop() services both, and the library reopens
+    // the stream by itself after a token refresh.
     impl_->restSsl.setCACert(caBundlePem_);
     impl_->restSsl.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_SEC);
     impl_->streamSsl.setCACert(caBundlePem_);
@@ -237,7 +234,6 @@ void CloudClient::startFirebase() {
 
     started_ = true;
     streamStarted_ = false;
-    restFinishedAtMs_ = 0;
 }
 
 void CloudClient::pauseCommandStream() {
@@ -253,7 +249,6 @@ void CloudClient::startCommandStream() {
     if (impl_ == nullptr || streamStarted_ || !ready_) {
         return;
     }
-    impl_->restSsl.stop();
     impl_->streamClient.setSSEFilters("get,put,patch,keep-alive,cancel,auth_revoked");
     String cmdPath = "/devices/" + store_->config().deviceId + "/command";
     impl_->db.get(impl_->streamClient, cmdPath.c_str(), onFirebaseResult, true /* SSE */, "cmdStream");
@@ -332,20 +327,12 @@ void CloudClient::publishCommandAck(const String &cmdId, const char *status) {
     pendingAckId_ = cmdId;
     pendingAckStatus_ = status;
     ackPending_ = true;
-    ackQueuedAtMs_ = millis();
-    // Flush OTA/reboot acks right away; debounce toggle/cooldown/stale acks to keep SSE hot.
-    ackImmediate_ = (strcmp(status, "ota_scheduled") == 0 ||
-                     strcmp(status, "rebooting") == 0 ||
-                     strcmp(status, "secret_rotated") == 0);
 }
 
 void CloudClient::flushPendingWrites() {
     if (impl_ == nullptr || !ready_) {
         return;
     }
-    // Pause the SSE stream first so only one TLS session is active (see startFirebase()).
-    pauseCommandStream();
-
     if (ackPending_) {
         JsonDocument doc;
         doc["id"] = pendingAckId_;
@@ -375,8 +362,6 @@ void CloudClient::flushPendingWrites() {
         lastHeartbeatMs_ = millis();
         publishState();
     }
-
-    restFinishedAtMs_ = 0;
 }
 
 void CloudClient::handleCommandJson(const String &payload) {
@@ -482,7 +467,6 @@ void CloudClient::loop() {
             if (impl_ != nullptr) {
                 impl_->restSsl.stop();
             }
-            restFinishedAtMs_ = 0;
             if (wifi_->currentIp() != lastPublishedIp_) {
                 metaDirty_ = true;
             }
@@ -523,11 +507,6 @@ void CloudClient::loop() {
         return;
     }
 
-    // If token refresh is underway (app not ready), pause the SSE stream (one TLS session at a time).
-    if (streamStarted_ && !impl_->app.ready()) {
-        pauseCommandStream();
-    }
-
     impl_->app.loop();
     ready_ = impl_->app.ready();
 
@@ -547,22 +526,17 @@ void CloudClient::loop() {
         stateDirty_ = true;
     }
 
-    // Flush queued state/ack writes by briefly pausing SSE stream, then reopening once idle.
-    // Toggle acks wait for ACK_DEBOUNCE_MS of quiet time so rapid taps keep SSE continuously open.
-    bool ackReadyToFlush = ackPending_ &&
-        (ackImmediate_ || (uint32_t)(nowMs - ackQueuedAtMs_) >= ACK_DEBOUNCE_MS);
-    bool secretReadyToFlush = secretDirty_ && (int32_t)(nowMs - secretRetryAtMs_) >= 0;
-    if ((ackReadyToFlush || stateDirty_ || metaDirty_ || secretReadyToFlush) &&
-        impl_->restClient.taskCount() == 0) {
-        flushPendingWrites();
-        return;
+    // The command stream stays open while writes go out on the separate REST session.
+    if (!streamStarted_) {
+        startCommandStream();
     }
 
-    if (!streamStarted_ && impl_->restClient.taskCount() == 0) {
-        if (restFinishedAtMs_ == 0U) {
-            restFinishedAtMs_ = nowMs;
-        } else if ((uint32_t)(nowMs - restFinishedAtMs_) >= STREAM_REOPEN_DELAY_MS) {
-            startCommandStream();
-        }
+    // Flush queued acks/state/meta/secret as soon as the previous batch of writes has finished.
+    // Acks are sent right away (no debounce needed now that writes don't interrupt the stream);
+    // a newer ack replaces one that is still queued, so rapid taps report the latest outcome.
+    bool secretReadyToFlush = secretDirty_ && (int32_t)(nowMs - secretRetryAtMs_) >= 0;
+    if ((ackPending_ || stateDirty_ || metaDirty_ || secretReadyToFlush) &&
+        impl_->restClient.taskCount() == 0) {
+        flushPendingWrites();
     }
 }
