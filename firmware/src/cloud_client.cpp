@@ -52,6 +52,14 @@ struct CloudClient::Impl {
     }
 };
 
+// An RTDB REST error body ({"error":"Permission denied"} with HTTP 401). FirebaseClient can hand such a
+// body over as data, so a read is only a success when isError() is false AND the body is not an error.
+static bool isRtdbErrorBody(const String &payload) {
+    String p = payload;
+    p.trim();
+    return p.startsWith("{\"error\"");
+}
+
 static void onFirebaseResult(AsyncResult &aResult) {
     if (!aResult.isResult()) {
         return;
@@ -80,14 +88,21 @@ static void onFirebaseResult(AsyncResult &aResult) {
     }
     if (aResult.available()) {
         RealtimeDatabaseResult &rtdb = aResult.to<RealtimeDatabaseResult>();
-        if (!rtdb.isStream() && gActiveCloudClient != nullptr && aResult.uid().startsWith("lanGet")) {
+        bool lanOrAdopt = aResult.uid().startsWith("lanGet") || aResult.uid().startsWith("adopt");
+        if (!rtdb.isStream() && gActiveCloudClient != nullptr && lanOrAdopt) {
+            // A refused read (e.g. "not adopted yet") must never count as data: 2.1.0-alpha.11 took
+            // a 401 body on the adoption probe as approval.
+            if (aResult.isError()) {
+                return;  // already reported as a failure above
+            }
             String payload = rtdb.to<String>();
-            gActiveCloudClient->onLanSyncResult(aResult.uid(), &payload);
-            return;
-        }
-        if (!rtdb.isStream() && gActiveCloudClient != nullptr && aResult.uid().startsWith("adopt")) {
-            String payload = rtdb.to<String>();
-            gActiveCloudClient->onAdoptionResult(aResult.uid(), &payload, String());
+            bool failed = isRtdbErrorBody(payload);
+            if (aResult.uid().startsWith("lanGet")) {
+                gActiveCloudClient->onLanSyncResult(aResult.uid(), failed ? nullptr : &payload);
+            } else {
+                gActiveCloudClient->onAdoptionResult(aResult.uid(), failed ? nullptr : &payload,
+                                                     failed ? payload : String());
+            }
             return;
         }
         if (rtdb.isStream()) {
