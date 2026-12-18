@@ -4,7 +4,7 @@ import { compareSemver } from "./semver.ts";
 export const DEFAULT_OTA_BOARD = "lolin_d32_pro";
 
 const BOARD = /^[a-z0-9_]+$/;
-const RECHECK_MS = 10 * 60_000;
+const RECHECK_MS = 30 * 60_000; // the dashboard asks every 30 s; the network fetch happens at most this often
 
 interface CachedManifest {
   fetchedAtMs: number;

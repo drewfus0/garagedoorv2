@@ -275,11 +275,11 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         if (before == null) return ""
         val state = _uiState.value
         val allIds = (state.devices.map { it.id } + state.deviceDirectory.map { it.id }).toSet()
-        // Per-user LAN keys: the device re-checks every key now instead of at its next 5-minute check.
+        // Per-user LAN keys: the device re-checks every key now instead of at its next hourly check.
         val recheckIds = SecretRotation.devicesNeedingLanRecheck(before, after, allIds)
         val recheckFailed = recheckIds.filter { firebaseSource.sendCommand(it, DeviceAction.LAN_RECHECK).isFailure }
         val recheckNote = if (recheckFailed.isEmpty()) "" else
-            " · LAN key re-check FAILED on ${recheckFailed.joinToString()} (the door re-checks within 5 minutes)"
+            " · LAN key re-check FAILED on ${recheckFailed.joinToString()} (the door catches up within an hour)"
 
         val ids = SecretRotation.devicesNeedingRotation(before, after, allIds)
         if (ids.isEmpty()) return recheckNote

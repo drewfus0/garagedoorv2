@@ -44,7 +44,7 @@ class FirmwareManifestChecker(
     }
 
     companion object {
-        const val RECHECK_MS = 10 * 60_000L
+        const val RECHECK_MS = 30 * 60_000L
         private val BOARD = Regex("^[a-z0-9_]+$")
 
         /** The manifest's version, if it is for [board] (devices ignore manifests for other boards). */

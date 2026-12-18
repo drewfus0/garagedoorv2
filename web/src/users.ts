@@ -101,7 +101,7 @@ export function lanRank(user: Pick<UserAccessRecord, "role" | "devices"> | null,
 /**
  * Devices where the user's level went down (including to no access, or losing admin). Each gets a
  * lan_recheck command so the device revokes or downgrades that user's LAN key now rather than at
- * its next 5-minute check. Mirrors `devicesNeedingLanRecheck` in Android's SecretRotation.kt.
+ * its next hourly check. Mirrors `devicesNeedingLanRecheck` in Android's SecretRotation.kt.
  */
 export function devicesNeedingLanRecheck(
   before: Pick<UserAccessRecord, "role" | "devices"> | null,

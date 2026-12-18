@@ -540,7 +540,7 @@ async function rotateSecretsAfterAccessChange(
   if (!currentUser) return;
   const allDeviceIds = new Set([...latestDevices.map((d) => d.id), ...latestDirectory.map((d) => d.id)]);
 
-  // Per-user LAN keys: the device re-checks every key now instead of at its next 5-minute check.
+  // Per-user LAN keys: the device re-checks every key now instead of at its next hourly check.
   const recheckFailed: string[] = [];
   for (const deviceId of devicesNeedingLanRecheck(before, after, allDeviceIds)) {
     try {
@@ -551,7 +551,7 @@ async function rotateSecretsAfterAccessChange(
   }
   if (recheckFailed.length > 0) {
     showStatus(
-      `Access updated, but the LAN key re-check failed on: ${recheckFailed.join(", ")}. Those doors re-check within 5 minutes.`
+      `Access updated, but the LAN key re-check failed on: ${recheckFailed.join(", ")}. Those doors catch up when they reconnect, or within an hour.`
     );
   }
 
