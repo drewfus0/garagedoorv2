@@ -653,17 +653,22 @@ describe("Device enrollment (admin maps a new device account)", () => {
   const NEW_DEVICE_UID = "device-uid-new";
   const NEW_DEVICE_ID = "9cba9d";
 
+  // A mapping is created together with its /accessControl/deviceOwners entry, in one update.
+  const mapUpdate = (uid, deviceId) => ({
+    [`accessControl/devices/${uid}`]: deviceId,
+    [`accessControl/deviceOwners/${deviceId}`]: uid,
+  });
+
   it("legacy and structured admins can map a new device account to a 6-hex device ID", async () => {
-    for (const adminUid of [USER_UID, STRUCTURED_ADMIN_UID]) {
+    for (const [i, adminUid] of [USER_UID, STRUCTURED_ADMIN_UID].entries()) {
       const db = testEnv.authenticatedContext(adminUid).database();
-      const path = `/accessControl/devices/${NEW_DEVICE_UID}-${adminUid}`;
-      await assertSucceeds(set(ref(db, path), NEW_DEVICE_ID));
+      await assertSucceeds(update(ref(db), mapUpdate(`${NEW_DEVICE_UID}-${adminUid}`, `9cba9${i}`)));
     }
   });
 
   it("the new device account can then publish its meta, state, and localSecret", async () => {
     const adminDb = testEnv.authenticatedContext(USER_UID).database();
-    await assertSucceeds(set(ref(adminDb, `/accessControl/devices/${NEW_DEVICE_UID}`), NEW_DEVICE_ID));
+    await assertSucceeds(update(ref(adminDb), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
     const deviceDb = testEnv.authenticatedContext(NEW_DEVICE_UID).database();
     await assertSucceeds(
       set(ref(deviceDb, `/devices/${NEW_DEVICE_ID}/meta`), {
@@ -680,8 +685,89 @@ describe("Device enrollment (admin maps a new device account)", () => {
   it("admins cannot repoint an existing mapping or map a malformed device ID", async () => {
     const db = testEnv.authenticatedContext(USER_UID).database();
     await assertFails(set(ref(db, `/accessControl/devices/${DEVICE_A_UID}`), NEW_DEVICE_ID));
+    await assertFails(update(ref(db), mapUpdate(DEVICE_A_UID, NEW_DEVICE_ID)));
     for (const bad of ["9CBA9D", "9cba9", "9cba9d0", "garage-9cba9d", "../xyz", 123456, { id: NEW_DEVICE_ID }]) {
       await assertFails(set(ref(db, `/accessControl/devices/${NEW_DEVICE_UID}`), bad));
+      if (typeof bad === "string" && !bad.includes("/") && !bad.includes(".")) {
+        await assertFails(update(ref(db), mapUpdate(NEW_DEVICE_UID, bad)));
+      }
+    }
+  });
+
+  it("a mapping needs its deviceOwners entry, and an owner entry needs its mapping", async () => {
+    const db = testEnv.authenticatedContext(USER_UID).database();
+    await assertFails(set(ref(db, `/accessControl/devices/${NEW_DEVICE_UID}`), NEW_DEVICE_ID));
+    await assertFails(set(ref(db, `/accessControl/deviceOwners/${NEW_DEVICE_ID}`), NEW_DEVICE_UID));
+    await assertFails(
+      update(ref(db), {
+        [`accessControl/devices/${NEW_DEVICE_UID}`]: NEW_DEVICE_ID,
+        [`accessControl/deviceOwners/${NEW_DEVICE_ID}`]: "someone-else",
+      })
+    );
+  });
+
+  it("a second device account cannot be mapped to a device ID that already has an owner", async () => {
+    const db = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(update(ref(db), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
+    await assertFails(update(ref(db), mapUpdate("device-uid-dup", NEW_DEVICE_ID)));
+    await assertFails(set(ref(db, `/accessControl/devices/device-uid-dup`), NEW_DEVICE_ID));
+  });
+
+  it("admins can backfill the owner of an existing mapping, but only with the mapped uid", async () => {
+    const db = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertFails(set(ref(db, `/accessControl/deviceOwners/a1b2c3`), DEVICE_A_UID));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await set(ref(context.database(), `/accessControl/devices/device-uid-legacy`), "a1b2c3");
+    });
+    await assertFails(set(ref(db, `/accessControl/deviceOwners/a1b2c3`), DEVICE_A_UID));
+    await assertSucceeds(set(ref(db, `/accessControl/deviceOwners/a1b2c3`), "device-uid-legacy"));
+    await assertFails(set(ref(db, `/accessControl/deviceOwners/a1b2c3`), "device-uid-legacy-2"));
+  });
+
+  it("re-enrolling replaces the old account in one update, never leaving two", async () => {
+    const db = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(update(ref(db), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
+    const replacement = "device-uid-replacement";
+    // Keeping the old mapping while repointing the owner is refused.
+    await assertFails(
+      update(ref(db), {
+        [`accessControl/devices/${replacement}`]: NEW_DEVICE_ID,
+        [`accessControl/deviceOwners/${NEW_DEVICE_ID}`]: replacement,
+      })
+    );
+    await assertSucceeds(
+      update(ref(db), {
+        [`accessControl/devices/${NEW_DEVICE_UID}`]: null,
+        [`accessControl/devices/${replacement}`]: NEW_DEVICE_ID,
+        [`accessControl/deviceOwners/${NEW_DEVICE_ID}`]: replacement,
+      })
+    );
+    const replacementDb = testEnv.authenticatedContext(replacement).database();
+    await assertSucceeds(set(ref(replacementDb, `/devices/${NEW_DEVICE_ID}/localSecret`), VALID_LOCAL_SECRET));
+    const oldDb = testEnv.authenticatedContext(NEW_DEVICE_UID).database();
+    await assertFails(set(ref(oldDb, `/devices/${NEW_DEVICE_ID}/localSecret`), VALID_LOCAL_SECRET));
+  });
+
+  it("retiring an owned device removes the mapping and the owner together", async () => {
+    const db = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(update(ref(db), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
+    await assertFails(remove(ref(db, `/accessControl/devices/${NEW_DEVICE_UID}`)));
+    await assertFails(remove(ref(db, `/accessControl/deviceOwners/${NEW_DEVICE_ID}`)));
+    await assertSucceeds(
+      update(ref(db), {
+        [`accessControl/devices/${NEW_DEVICE_UID}`]: null,
+        [`accessControl/deviceOwners/${NEW_DEVICE_ID}`]: null,
+      })
+    );
+  });
+
+  it("only admins can read deviceOwners", async () => {
+    const adminDb = testEnv.authenticatedContext(USER_UID).database();
+    await assertSucceeds(update(ref(adminDb), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
+    await assertSucceeds(get(ref(adminDb, `/accessControl/deviceOwners/${NEW_DEVICE_ID}`)));
+    for (const uid of [MANAGER_UID, OTA_MEMBER_UID, TOGGLE_MEMBER_UID, NEW_DEVICE_UID, UNAUTHORIZED_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(get(ref(db, `/accessControl/deviceOwners/${NEW_DEVICE_ID}`)));
     }
   });
 
@@ -702,9 +788,11 @@ describe("Device enrollment (admin maps a new device account)", () => {
       await assertFails(set(ref(db, `/accessControl/devices/${NEW_DEVICE_UID}`), NEW_DEVICE_ID));
       await assertFails(set(ref(db, `/accessControl/devices/${uid}`), NEW_DEVICE_ID));
       await assertFails(remove(ref(db, `/accessControl/devices/${DEVICE_B_UID}`)));
+      await assertFails(update(ref(db), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
     }
     const anon = testEnv.unauthenticatedContext().database();
     await assertFails(set(ref(anon, `/accessControl/devices/${NEW_DEVICE_UID}`), NEW_DEVICE_ID));
+    await assertFails(update(ref(anon), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
   });
 });
 

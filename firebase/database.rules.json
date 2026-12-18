@@ -11,7 +11,15 @@
         ".read": false,
         ".write": false,
         "$deviceUid": {
-          ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') && ((!data.exists() && newData.isString() && newData.val().matches(/^[0-9a-f]{6}$/)) || (data.exists() && !newData.exists()))"
+          ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') && ((!data.exists() && newData.isString() && newData.val().matches(/^[0-9a-f]{6}$/) && newData.parent().parent().child('deviceOwners').child(newData.val()).val() === $deviceUid) || (data.exists() && !newData.exists() && newData.parent().parent().child('deviceOwners').child(data.val()).val() !== $deviceUid))"
+        }
+      },
+
+      "deviceOwners": {
+        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+        ".write": false,
+        "$deviceId": {
+          ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') && $deviceId.matches(/^[0-9a-f]{6}$/) && ((!data.exists() && newData.isString() && newData.parent().parent().child('devices').child(newData.val()).val() === $deviceId) || (data.exists() && newData.isString() && newData.val() !== data.val() && !newData.parent().parent().child('devices').child(data.val()).exists() && newData.parent().parent().child('devices').child(newData.val()).val() === $deviceId) || (data.exists() && !newData.exists() && !newData.parent().parent().child('devices').child(data.val()).exists()))"
         }
       },
 
