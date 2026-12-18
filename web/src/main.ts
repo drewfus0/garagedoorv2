@@ -25,6 +25,7 @@ import {
   canManageUsersLevel,
   canOtaRebootLevel,
   denyAccessRequest,
+  devicesNeedingLanRecheck,
   devicesNeedingSecretRotation,
   DEVICE_ACCESS_LEVELS,
   getManagedDeviceIds,
@@ -503,6 +504,22 @@ async function rotateSecretsAfterAccessChange(
 ): Promise<void> {
   if (!currentUser) return;
   const allDeviceIds = new Set([...latestDevices.map((d) => d.id), ...latestDirectory.map((d) => d.id)]);
+
+  // Per-user LAN keys: the device re-checks every key now instead of at its next 5-minute check.
+  const recheckFailed: string[] = [];
+  for (const deviceId of devicesNeedingLanRecheck(before, after, allDeviceIds)) {
+    try {
+      await sendDeviceCommand(deviceId, "lan_recheck", currentUser.uid);
+    } catch {
+      recheckFailed.push(deviceId);
+    }
+  }
+  if (recheckFailed.length > 0) {
+    showStatus(
+      `Access updated, but the LAN key re-check failed on: ${recheckFailed.join(", ")}. Those doors re-check within 5 minutes.`
+    );
+  }
+
   const deviceIds = devicesNeedingSecretRotation(before, after, allDeviceIds);
   if (deviceIds.length === 0) return;
 
@@ -552,6 +569,13 @@ async function handleConfirmedAction(
         "The device generates a new local secret and the old one stops working immediately. Apps of users who still have access pick up the new one automatically; the device's own web page needs it pasted again.",
       confirmLabel: "Rotate Secret",
       sent: `Secret rotation requested for ${deviceName}.`,
+    },
+    lan_recheck: {
+      title: `Re-check LAN keys on ${deviceName}?`,
+      message:
+        "The device checks every user's LAN key against their current access now, revoking or downgrading any that changed.",
+      confirmLabel: "Re-check",
+      sent: `LAN key re-check requested for ${deviceName}.`,
     },
   };
   const dialog = dialogs[action];

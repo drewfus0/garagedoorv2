@@ -89,6 +89,32 @@ export function devicesNeedingSecretRotation(
   return Array.from(had).filter((id) => !has.has(id)).sort();
 }
 
+const LEVEL_RANK: Record<DeviceAccessLevel, number> = { none: 0, toggle: 1, ota_reboot: 2, manage_users: 3 };
+
+/** The user's effective level on one device for LAN keys: admins rank above every grant. */
+export function lanRank(user: Pick<UserAccessRecord, "role" | "devices"> | null, deviceId: string): number {
+  if (!user) return 0;
+  if (user.role === "admin") return 4;
+  return LEVEL_RANK[user.devices[deviceId] ?? "none"] ?? 0;
+}
+
+/**
+ * Devices where the user's level went down (including to no access, or losing admin). Each gets a
+ * lan_recheck command so the device revokes or downgrades that user's LAN key now rather than at
+ * its next 5-minute check. Mirrors `devicesNeedingLanRecheck` in Android's SecretRotation.kt.
+ */
+export function devicesNeedingLanRecheck(
+  before: Pick<UserAccessRecord, "role" | "devices"> | null,
+  after: Pick<UserAccessRecord, "role" | "devices"> | null,
+  allDeviceIds: Iterable<string>
+): string[] {
+  if (!before) return [];
+  const candidates = new Set([...allDeviceIds, ...Object.keys(before.devices)]);
+  return Array.from(candidates)
+    .filter((id) => lanRank(after, id) < lanRank(before, id))
+    .sort();
+}
+
 /** Applies a device-grant edit (as written by the user-management forms) to a record. */
 export function applyDeviceGrants(
   devices: UserAccessRecord["devices"],
