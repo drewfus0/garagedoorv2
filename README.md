@@ -103,10 +103,14 @@ Manual fallback (no Android): create the account in the Firebase console, add `/
 ./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
 ```
 
-Build and sign `firmware.bin`, generate SHA-256 `version.json`, rebuild the web app, and deploy to Firebase Hosting:
+Bump `FIRMWARE_VERSION`, build and sign `firmware.bin`, generate SHA-256 `version.json`, rebuild the web app, deploy to
+Firebase Hosting, and commit the bump:
 ```bash
-./scripts/release-firmware.sh --project rainbowgarage-v2
+./scripts/release-firmware.sh --bump --project rainbowgarage-v2
 ```
+Every release needs a newer version (devices skip anything else), so the script refuses one that isn't newer than the live
+release. It also refuses uncommitted `firmware/` changes. The web and Android apps show "update available" on a device
+whose firmware is older than the published one.
 Devices only install images signed with the OTA release key, published per board under `ota/<board>/`. The script reads the RSA private key from `$OTA_SIGNING_KEY` or `~/.garagedoor/ota_signing_private.pem`; its public half is `firmware/include/ota_signing_key.h`. The private key is not in the repo. Copy it to each machine you release from and keep a backup: without it, firmware can only be updated over USB.
 
 ### 4. Web App (PWA)

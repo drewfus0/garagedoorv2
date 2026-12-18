@@ -37,15 +37,16 @@ Then it runs five gates:
 
 ## 2. OTA Firmware + Hosting Release Procedure
 
-1. Bump `FIRMWARE_VERSION` in `firmware/include/version.h` to a valid semver strictly greater than the deployed version. Devices skip anything that is not newer under `ota_compare_semver` (e.g. `2.0.0 > 2.0.0-alpha.8`, and `alpha.10 > alpha.9` numerically).
+1. Commit all firmware changes first: the script refuses to build an image from uncommitted `firmware/` changes (override: `--allow-dirty`).
 2. Run the full verification gate:
    ```bash
    ./.agents/skills/garage-release-checklist/scripts/verify-all.sh
    ```
-3. Compile and sign `firmware.bin`, rebuild the web app, generate `ota/<board>/firmware-<version>.bin` + SHA-256 `version.json` (board from `OTA_BOARD` in `version.h`), and deploy Firebase Hosting:
+3. Bump the version, compile and sign `firmware.bin`, rebuild the web app, generate `ota/<board>/firmware-<version>.bin` + SHA-256 `version.json` (board from `OTA_BOARD` in `version.h`), deploy Firebase Hosting, then commit and push the bump:
    ```bash
-   ./scripts/release-firmware.sh --project rainbowgarage-v2
+   ./scripts/release-firmware.sh --bump --project rainbowgarage-v2
    ```
+   `--bump` runs `scripts/bump-firmware-version.sh`: by default the next prerelease (`2.1.0-alpha.7` -> `alpha.8`), else the next patch. Pass `patch`, `minor`, `major` or an explicit version (`--bump 2.1.0` to finish the alphas). Every release needs a bump: the script refuses a version that is not newer than the live one under `ota_compare_semver` (e.g. `2.0.0 > 2.0.0-alpha.8`, and `alpha.10 > alpha.9` numerically), because devices would skip it. It compares with `web/src/semver.ts` (a port of the firmware function), which needs Node 22.18+.
 4. Verify the live manifest and HTTP `Range` support on Firebase Hosting:
    ```bash
    curl -fsS https://rainbowgarage-v2.web.app/ota/lolin_d32_pro/version.json
@@ -53,7 +54,7 @@ Then it runs five gates:
      "https://rainbowgarage-v2.web.app/ota/lolin_d32_pro/firmware-<version>.bin" | grep -iE "^(http/|content-length|content-range)"
    ```
    Confirm `version.json` reports the new version/SHA-256 and the binary responds with `HTTP/1.1 206 Partial Content`.
-5. Commit the version bump and push to `main`.
+5. Without `--bump` (version bumped by hand), commit `version.h` and push to `main` yourself.
 6. Devices update only when asked: an `ota_update` command from the web/Android app, or `POST /api/v1/ota/update` over LAN.
 
 **Signing:** `release-firmware.sh` signs the image with the RSA private key at `$OTA_SIGNING_KEY` (default `~/.garagedoor/ota_signing_private.pem`) and refuses to run if the key is missing or doesn't match `firmware/include/ota_signing_key.h`. Devices reject anything not signed by that key. The private key is not in the repo: copy it to every machine that releases firmware, and keep a backup. Losing it means firmware can only be installed over USB from then on.

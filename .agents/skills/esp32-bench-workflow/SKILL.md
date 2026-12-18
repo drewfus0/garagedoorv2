@@ -98,4 +98,4 @@ Push Firebase device credentials to the controller over LAN without reflashing:
 
 ## 4. Finishing Up
 
-When firmware behaviour changes, bump `FIRMWARE_VERSION` in `firmware/include/version.h`, run the checks above, then commit and push to `main` (see `AGENTS.md`). Use the `garage-release-checklist` skill to publish an OTA release.
+When firmware behaviour changes, run the checks above, then commit and push to `main` (see `AGENTS.md`). `FIRMWARE_VERSION` is bumped at release time by `scripts/release-firmware.sh --bump`; use the `garage-release-checklist` skill to publish an OTA release.

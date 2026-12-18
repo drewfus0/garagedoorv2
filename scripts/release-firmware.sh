@@ -6,7 +6,14 @@ set -euo pipefail
 # (keeping the Android update manifest /apk/latest.json), and optionally deploys Firebase Hosting.
 #
 # Usage:
-#   ./scripts/release-firmware.sh [--no-deploy] [--project <project-id>]
+#   ./scripts/release-firmware.sh [--bump [prerelease|patch|minor|major|X.Y.Z]] [--no-deploy] [--allow-dirty]
+#                                 [--project <project-id>]
+#
+#   --bump         Run bump-firmware-version.sh first (default: next prerelease, else patch). After a successful
+#                  deploy the bump is committed and pushed to main; with --no-deploy it is left uncommitted.
+#   --allow-dirty  Release even though firmware/ has uncommitted changes (the image then matches no commit).
+#
+# Refuses to release a version that is not newer than the one live on Hosting: devices would skip it.
 #
 # Signing key: $OTA_SIGNING_KEY, or ~/.garagedoor/ota_signing_private.pem by default.
 # Devices refuse images that are not signed by the key whose public half is in
@@ -26,12 +33,20 @@ FIREBASE_TOOLS="firebase-tools@16.0.0"
 SIGNING_KEY="${OTA_SIGNING_KEY:-$HOME/.garagedoor/ota_signing_private.pem}"
 # shellcheck source=lib/apk-manifest.sh
 source "${ROOT_DIR}/scripts/lib/apk-manifest.sh"
+# shellcheck source=lib/semver.sh
+source "${ROOT_DIR}/scripts/lib/semver.sh"
 
 DEPLOY=true
 PROJECT_ID="rainbowgarage-v2"
+BUMP=""
+ALLOW_DIRTY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --bump)
+      BUMP="auto"; shift
+      if [[ $# -gt 0 && "$1" != --* ]]; then BUMP="$1"; shift; fi ;;
+    --allow-dirty) ALLOW_DIRTY=true; shift ;;
     --no-deploy) DEPLOY=false; shift ;;
     --project) PROJECT_ID="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -52,10 +67,42 @@ write_u32_le() {
   done
 }
 
+# --- Working tree ------------------------------------------------------------------------------
+# A published image should match a commit. secrets.h is gitignored, so it never counts as a change.
+VERSION_H_REL="firmware/include/version.h"
+DIRTY_FW="$(git -C "$ROOT_DIR" status --porcelain -- firmware ":(exclude)${VERSION_H_REL}")"
+if [[ -n "$DIRTY_FW" && "$ALLOW_DIRTY" != "true" ]]; then
+  echo "$DIRTY_FW" >&2
+  fail "firmware/ has uncommitted changes that would be built into the image. Commit them, or pass --allow-dirty."
+fi
+
+if [[ -n "$BUMP" ]]; then
+  [[ -z "$(git -C "$ROOT_DIR" status --porcelain -- "$VERSION_H_REL")" ]] \
+    || fail "${VERSION_H_REL} has uncommitted changes; --bump would commit them with the version. Commit or revert them first."
+  if [[ "$BUMP" == "auto" ]]; then
+    "${ROOT_DIR}/scripts/bump-firmware-version.sh"
+  else
+    "${ROOT_DIR}/scripts/bump-firmware-version.sh" "$BUMP"
+  fi
+fi
+
 VERSION="$(grep -E '^#define[[:space:]]+FIRMWARE_VERSION' "$VERSION_H" | sed -E 's/.*"([^"]+)".*/\1/')"
 [[ -n "$VERSION" ]] || fail "Failed to extract FIRMWARE_VERSION from $VERSION_H"
 BOARD="$(grep -E '^#define[[:space:]]+OTA_BOARD' "$VERSION_H" | sed -E 's/.*"([^"]+)".*/\1/')"
 [[ "$BOARD" =~ ^[a-z0-9_]+$ ]] || fail "Failed to extract a valid OTA_BOARD from $VERSION_H"
+
+# --- Version must beat the live release ---------------------------------------------------------
+LIVE_JSON="$(curl -fsSL "https://${PROJECT_ID}.web.app/ota/${BOARD}/version.json" 2>/dev/null || true)"
+LIVE_VERSION="$(printf '%s' "$LIVE_JSON" | sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+if [[ -n "$LIVE_VERSION" ]]; then
+  CMP="$(semver_compare "$VERSION" "$LIVE_VERSION")" || exit 1
+  if [[ "$CMP" != "1" ]]; then
+    fail "FIRMWARE_VERSION ${VERSION} is not newer than the live ${LIVE_VERSION}; devices would skip it. Run with --bump (and git pull first if another machine released)."
+  fi
+  echo "==> Live firmware is ${LIVE_VERSION}; releasing ${VERSION}."
+else
+  echo "==> No live firmware found for ${BOARD} (first release, or offline); skipping the version check."
+fi
 
 # --- Bootstrap credential preflight ------------------------------------------------------------
 # OTA images are publicly downloadable from Hosting, and secrets.h is compiled into them. Bootstrap
@@ -139,6 +186,12 @@ cat "${ROOT_DIR}/web/dist/ota/${BOARD}/version.json"
 if [[ "$DEPLOY" == "true" ]]; then
   echo "==> Deploying Firebase Hosting to project '${PROJECT_ID}'..."
   (cd "$FIREBASE_DIR" && npx -y "$FIREBASE_TOOLS" deploy --only hosting --project "$PROJECT_ID" --non-interactive)
+  if [[ -n "$BUMP" ]]; then
+    echo "==> Committing and pushing the version bump..."
+    git -C "$ROOT_DIR" commit -q -m "chore(firmware): release v${VERSION}" -- "$VERSION_H_REL"
+    git -C "$ROOT_DIR" push -q origin HEAD:main
+  fi
 else
   echo "==> Skipping Firebase Hosting deploy (--no-deploy)."
+  [[ -z "$BUMP" ]] || echo "==> ${VERSION_H_REL} was bumped to ${VERSION} but not committed (--no-deploy)."
 fi

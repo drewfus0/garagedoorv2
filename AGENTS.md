@@ -26,6 +26,9 @@ Project runbooks live in `.agents/skills/` (not auto-loaded by every agent, so r
   copied to both release machines. Never create a second one: installed apps can't update across keys.
 - Android releases bump `versionCode` every time: `scripts/release-android.sh --bump` (commits the bump, publishes
   the APK as a GitHub release; Spark-plan Hosting refuses .apk files, so only `latest.json` lives there).
+- Firmware releases bump `FIRMWARE_VERSION` every time: `scripts/release-firmware.sh --bump` (refuses a version that
+  isn't newer than the live one and uncommitted `firmware/` changes; commits the bump after deploying). The web
+  (`web/src/semver.ts`) and Android (`FirmwareVersions.kt`) ports of `ota_compare_semver` must stay in sync with the firmware.
 - `firebase-tools` is pinned to `16.0.0` everywhere (`git grep firebase-tools@`). Bump all occurrences together and
   rerun the rules tests.
 - The web `@grpc/grpc-js` npm override upgrades a vulnerable dependency of Firestore, which the app doesn't use.
