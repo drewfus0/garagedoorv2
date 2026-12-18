@@ -855,3 +855,16 @@ dialog::backdrop {
   font-size: 0.75rem;
   color: var(--muted);
 }
+
+/* Adopt a Device: inline inputs and actions on each pending card. */
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.btn-row input {
+  flex: 1 1 10rem;
+  min-width: 0;
+}

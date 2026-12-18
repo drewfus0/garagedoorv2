@@ -213,6 +213,36 @@
           </div>
         </section>
 
+        <section id="adopt-section" class="users-section card" aria-labelledby="adopt-heading" hidden>
+          <h3 id="adopt-heading" class="subsection-title">Adopt a Device</h3>
+          <p class="muted">
+            Open a window for the device ID on the board's sticker, then join its setup WiFi from any phone or laptop
+            and save your home WiFi on the page that opens. The device registers itself and appears below; the sticker
+            password proves it is the real board. The password stays in this browser.
+          </p>
+          <form id="adopt-form" novalidate>
+            <div class="form-grid">
+              <div class="field">
+                <label for="adopt-device-id">Device ID</label>
+                <input id="adopt-device-id" type="text" maxlength="6" placeholder="e.g. 9cba9d"
+                  autocorrect="off" autocapitalize="none" spellcheck="false" required />
+              </div>
+              <div class="field">
+                <label for="adopt-password">Setup WiFi password (sticker)</label>
+                <input id="adopt-password" type="password" maxlength="16" autocomplete="off"
+                  autocorrect="off" autocapitalize="none" spellcheck="false" required />
+              </div>
+              <div class="field">
+                <label for="adopt-window">Window</label>
+                <select id="adopt-window"></select>
+              </div>
+            </div>
+            <p id="adopt-error" class="error-text" role="alert" hidden></p>
+            <button id="btn-adopt-open" type="submit" class="btn btn-primary">Open Adoption Window</button>
+          </form>
+          <div id="adopt-list" class="stack-list"></div>
+        </section>
+
         <section class="users-section card" aria-labelledby="add-user-heading">
           <h3 id="add-user-heading" class="subsection-title">Add or Grant User by UID</h3>
           <form id="add-user-form" aria-labelledby="add-user-heading" novalidate>

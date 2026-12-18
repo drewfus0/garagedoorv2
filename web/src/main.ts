@@ -10,6 +10,18 @@ import {
   type DeviceRecord,
 } from "./devices";
 import { projectId } from "./firebase";
+import {
+  ADOPTION_WINDOWS,
+  DEFAULT_ADOPTION_WINDOW_MINUTES,
+  approveAdoption,
+  cleanupAdoptions,
+  closeAdoption,
+  openAdoptionInvite,
+  subscribeAdoptions,
+  type AdoptionInvite,
+  type PendingAdoption,
+} from "./adoption";
+import { DEVICE_ID_PATTERN, SETUP_PASSWORD_PATTERN, adoptionProof, proofMatches } from "./adoptionProof";
 import { DEFAULT_OTA_BOARD, latestFirmwareVersion } from "./firmwareUpdates";
 import {
   openConfirmDialog,
@@ -118,6 +130,14 @@ const btnMemberReqCancel = requireEl<HTMLButtonElement>("btn-member-req-cancel")
 const btnMemberReqSubmit = requireEl<HTMLButtonElement>("btn-member-req-submit");
 
 const usersScopeHint = requireEl<HTMLParagraphElement>("users-scope-hint");
+const adoptSection = requireEl<HTMLElement>("adopt-section");
+const adoptForm = requireEl<HTMLFormElement>("adopt-form");
+const adoptDeviceIdInput = requireEl<HTMLInputElement>("adopt-device-id");
+const adoptPasswordInput = requireEl<HTMLInputElement>("adopt-password");
+const adoptWindowSelect = requireEl<HTMLSelectElement>("adopt-window");
+const adoptErrorEl = requireEl<HTMLParagraphElement>("adopt-error");
+const btnAdoptOpen = requireEl<HTMLButtonElement>("btn-adopt-open");
+const adoptList = requireEl<HTMLDivElement>("adopt-list");
 const requestsList = requireEl<HTMLDivElement>("requests-list");
 const requestsEmpty = requireEl<HTMLDivElement>("requests-empty");
 const addUserForm = requireEl<HTMLFormElement>("add-user-form");
@@ -147,6 +167,14 @@ let selfRequestUnsub: Unsubscribe | null = null;
 let directoryUnsub: Unsubscribe | null = null;
 let devicesUnsub: Unsubscribe | null = null;
 let usersUnsub: Unsubscribe | null = null;
+let adoptionsUnsub: Unsubscribe | null = null;
+let latestInvites: AdoptionInvite[] = [];
+let latestPending: PendingAdoption[] = [];
+let adoptionCleanupDone = false;
+/** Sticker passwords typed in this session, by device ID. Never written anywhere. */
+const adoptPasswords = new Map<string, string>();
+/** Proof check results by `${deviceId}:${uid}`: true = matches the sticker password. */
+const adoptVerified = new Map<string, boolean>();
 let requestsUnsub: Unsubscribe | null = null;
 
 let latestDirectory: DeviceDirectoryEntry[] = [];
@@ -289,6 +317,13 @@ function detachDevicesListener(): void {
 }
 
 function detachManagementListeners(): void {
+  if (adoptionsUnsub) {
+    adoptionsUnsub();
+    adoptionsUnsub = null;
+  }
+  latestInvites = [];
+  latestPending = [];
+  adoptSection.hidden = true;
   if (usersUnsub) {
     usersUnsub();
     usersUnsub = null;
@@ -670,9 +705,194 @@ function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
       onError: (msg) => showStatus(msg, 6000),
     });
     refreshAddUserFormOptions();
+    if (access.isAdmin) startAdoptionSync();
   }
   renderSelfRequestBanners();
 }
+
+// ---- Self-registering adoption (design phase 3) ------------------------------------------------
+
+for (const w of ADOPTION_WINDOWS) {
+  const opt = document.createElement("option");
+  opt.value = String(w.minutes);
+  opt.textContent = w.label;
+  opt.selected = w.minutes === DEFAULT_ADOPTION_WINDOW_MINUTES;
+  adoptWindowSelect.append(opt);
+}
+
+function startAdoptionSync(): void {
+  adoptSection.hidden = false;
+  adoptionCleanupDone = false;
+  let invitesLoaded = false;
+  let pendingLoaded = false;
+  adoptionsUnsub = subscribeAdoptions({
+    onInvites: (invites) => {
+      latestInvites = invites;
+      invitesLoaded = true;
+      afterAdoptionsLoaded();
+    },
+    onPending: (pending) => {
+      latestPending = pending;
+      pendingLoaded = true;
+      afterAdoptionsLoaded();
+    },
+    onError: (msg) => showStatus(msg, 6000),
+  });
+  function afterAdoptionsLoaded(): void {
+    if (invitesLoaded && pendingLoaded && !adoptionCleanupDone) {
+      adoptionCleanupDone = true;
+      void cleanupAdoptions(latestInvites, latestPending);
+    }
+    void verifyPendingProofs().then(renderAdoptions);
+  }
+}
+
+async function verifyPendingProofs(): Promise<void> {
+  for (const p of latestPending) {
+    const password = adoptPasswords.get(p.deviceId);
+    const key = `${p.deviceId}:${p.uid}`;
+    if (!password || adoptVerified.has(key)) continue;
+    adoptVerified.set(key, proofMatches(await adoptionProof(password, p.deviceId, p.uid), p.proof));
+  }
+}
+
+function renderAdoptions(): void {
+  adoptList.replaceChildren();
+  const ids = new Set([...latestInvites.map((i) => i.deviceId), ...latestPending.map((p) => p.deviceId)]);
+  for (const deviceId of Array.from(ids).sort()) {
+    const invite = latestInvites.find((i) => i.deviceId === deviceId);
+    const pending = latestPending.find((p) => p.deviceId === deviceId);
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const title = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = `Device ${deviceId}`;
+    title.append(strong);
+    const status = document.createElement("span");
+    status.className = "muted";
+    if (invite) {
+      const open = invite.expiresAtMs > Date.now();
+      status.textContent = open
+        ? ` · window open until ${new Date(invite.expiresAtMs).toLocaleTimeString()}`
+        : " · window expired";
+    }
+    title.append(status);
+    card.append(title);
+
+    const actions = document.createElement("div");
+    actions.className = "btn-row";
+    if (!pending) {
+      const wait = document.createElement("p");
+      wait.className = "muted";
+      wait.textContent =
+        "Waiting for the device: join its setup WiFi, save your home WiFi on its page, and it registers itself.";
+      card.append(wait);
+    } else {
+      const key = `${pending.deviceId}:${pending.uid}`;
+      const verified = adoptVerified.get(key);
+      const info = document.createElement("p");
+      const fw = pending.firmwareVersion ? ` · firmware ${pending.firmwareVersion}` : "";
+      const ip = pending.ip ? ` at ${pending.ip}` : "";
+      info.textContent = `Registered${ip}${fw}. `;
+      const proof = document.createElement("strong");
+      if (verified === true) proof.textContent = "Sticker password verified.";
+      else if (verified === false) proof.textContent = "Proof does NOT match the sticker password. Do not approve.";
+      else proof.textContent = "Enter the sticker password to verify it.";
+      info.append(proof);
+      card.append(info);
+
+      if (verified === undefined) {
+        const pw = document.createElement("input");
+        pw.type = "password";
+        pw.maxLength = 16;
+        pw.placeholder = "Setup WiFi password";
+        pw.autocomplete = "off";
+        const check = document.createElement("button");
+        check.type = "button";
+        check.className = "btn btn-sm";
+        check.textContent = "Verify";
+        check.addEventListener("click", () => {
+          const value = pw.value.trim().toLowerCase();
+          if (!SETUP_PASSWORD_PATTERN.test(value)) {
+            showStatus("The setup WiFi password is 16 hex characters (0-9, a-f).", 5000);
+            return;
+          }
+          adoptPasswords.set(deviceId, value);
+          void verifyPendingProofs().then(renderAdoptions);
+        });
+        actions.append(pw, check);
+      } else if (verified) {
+        const name = document.createElement("input");
+        name.type = "text";
+        name.maxLength = 64;
+        name.placeholder = "Door name";
+        name.value = latestDirectory.find((d) => d.id === deviceId)?.name ?? "";
+        const approve = document.createElement("button");
+        approve.type = "button";
+        approve.className = "btn btn-sm btn-primary";
+        approve.textContent = "Approve";
+        approve.addEventListener("click", async () => {
+          approve.disabled = true;
+          try {
+            await approveAdoption(pending, name.value);
+            adoptPasswords.delete(deviceId);
+            showStatus(`Adopted ${name.value.trim() || deviceId}. It comes online within about 15 seconds.`, 6000);
+          } catch (e) {
+            approve.disabled = false;
+            showStatus(`Approving failed: ${e instanceof Error ? e.message : String(e)}`, 8000);
+          }
+        });
+        actions.append(name, approve);
+      }
+    }
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-sm";
+    cancel.textContent = pending ? "Reject" : "Cancel";
+    cancel.addEventListener("click", async () => {
+      try {
+        await closeAdoption(deviceId);
+        adoptPasswords.delete(deviceId);
+      } catch (e) {
+        showStatus(`Could not close it: ${e instanceof Error ? e.message : String(e)}`, 8000);
+      }
+    });
+    actions.append(cancel);
+    card.append(actions);
+    adoptList.append(card);
+  }
+}
+
+adoptForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  adoptErrorEl.hidden = true;
+  const deviceId = adoptDeviceIdInput.value.trim().toLowerCase();
+  const password = adoptPasswordInput.value.trim().toLowerCase();
+  const minutes = Number(adoptWindowSelect.value) || DEFAULT_ADOPTION_WINDOW_MINUTES;
+  let error = "";
+  if (!DEVICE_ID_PATTERN.test(deviceId)) error = "The device ID is 6 hex characters (0-9, a-f), as on the sticker.";
+  else if (!SETUP_PASSWORD_PATTERN.test(password)) error = "The setup WiFi password is 16 hex characters (0-9, a-f).";
+  else if (!currentUser) error = "Not signed in.";
+  if (error) {
+    adoptErrorEl.textContent = error;
+    adoptErrorEl.hidden = false;
+    return;
+  }
+  btnAdoptOpen.disabled = true;
+  try {
+    await openAdoptionInvite(deviceId, minutes, currentUser!.uid);
+    adoptPasswords.set(deviceId, password);
+    adoptForm.reset();
+    adoptWindowSelect.value = String(DEFAULT_ADOPTION_WINDOW_MINUTES);
+    showStatus(`Adoption window open for ${deviceId}.`, 4000);
+  } catch (e) {
+    adoptErrorEl.textContent = `Could not open the window: ${e instanceof Error ? e.message : String(e)}`;
+    adoptErrorEl.hidden = false;
+  } finally {
+    btnAdoptOpen.disabled = false;
+  }
+});
 
 function startAccessSync(user: User): void {
   detachSelfAccessListener();
