@@ -25,6 +25,7 @@ import com.garagedoor.v2.ui.DashboardScreen
 import com.garagedoor.v2.ui.DeviceConfigScreen
 import com.garagedoor.v2.ui.GarageViewModel
 import com.garagedoor.v2.ui.UserManagementScreen
+import com.garagedoor.v2.update.UpdatePrompt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,6 +34,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             RainbowGarageTheme {
                 GarageRoot()
+                UpdatePrompt()
             }
         }
     }

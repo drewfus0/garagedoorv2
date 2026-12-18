@@ -7,16 +7,36 @@ plugins {
     id("com.google.gms.google-services")
 }
 
+// Release signing config, first match wins:
+//   1. android/signing.properties (gitignored, per checkout)
+//   2. ~/.garagedoor/android-signing.properties (shared between release machines, next to the OTA key)
+//   3. KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD env vars
+// A relative storeFile is resolved against the properties file's folder, so the same
+// ~/.garagedoor/ folder works unchanged on Windows and Linux.
+val signingPropsFile: File? = listOf(
+    rootProject.file("signing.properties"),
+    File(System.getProperty("user.home"), ".garagedoor/android-signing.properties"),
+).firstOrNull { it.isFile }
+
 val signingProps = Properties().apply {
-    val file = rootProject.file("signing.properties")
-    if (file.exists()) {
-        file.inputStream().use { load(it) }
-    }
+    signingPropsFile?.inputStream()?.use { load(it) }
 }
 
 fun signingValue(propKey: String, envKey: String): String? =
     signingProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
         ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+
+fun resolveStoreFile(path: String): File {
+    val f = File(path)
+    if (f.isAbsolute) return f
+    val base = if (signingProps.getProperty("storeFile").isNullOrBlank()) rootProject.projectDir
+    else signingPropsFile!!.parentFile
+    return File(base, path)
+}
+
+// Where the app looks for newer APKs (published by scripts/release-android.sh).
+val updateManifestUrl = providers.gradleProperty("updateManifestUrl")
+    .orElse("https://rainbowgarage-v2.web.app/apk/latest.json")
 
 android {
     namespace = "com.garagedoor.v2"
@@ -29,6 +49,8 @@ android {
         versionCode = 1
         versionName = "2.0.0"
 
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${updateManifestUrl.get()}\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -39,7 +61,7 @@ android {
         val keyPass = signingValue("keyPassword", "KEY_PASSWORD")
         if (storePath != null && storePass != null && alias != null && keyPass != null) {
             create("release") {
-                storeFile = file(storePath)
+                storeFile = resolveStoreFile(storePath)
                 storePassword = storePass
                 keyAlias = alias
                 keyPassword = keyPass

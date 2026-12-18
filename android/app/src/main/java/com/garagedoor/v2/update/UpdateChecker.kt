@@ -1,0 +1,77 @@
+package com.garagedoor.v2.update
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/** A newer APK published on the website (`/apk/latest.json`, written by scripts/release-android.sh). */
+data class AvailableUpdate(
+    val versionName: String,
+    val versionCode: Int,
+    val downloadUrl: String,
+    /** True when the published APK is a different build type (debug vs release) than the installed one.
+     *  Those are signed with different keys, so Android refuses to install it over this app. */
+    val requiresReinstall: Boolean,
+)
+
+class UpdateChecker(
+    private val manifestUrl: String,
+    private val installedVersionCode: Int,
+    private val installedVariant: String,
+    private val httpClient: OkHttpClient = defaultClient(),
+) {
+    /** Returns the update if a newer version is published, or null if up to date or the check failed. */
+    suspend fun check(): AvailableUpdate? = withContext(Dispatchers.IO) {
+        val url = manifestUrl.toHttpUrlOrNull() ?: return@withContext null
+        runCatching {
+            val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string() ?: return@use null
+                parseManifest(body, url, installedVersionCode, installedVariant)
+            }
+        }.getOrNull()
+    }
+
+    companion object {
+        private val APK_NAME = Regex("^[A-Za-z0-9._-]+\\.apk$")
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+
+        internal fun parseManifest(
+            json: String,
+            manifestUrl: HttpUrl,
+            installedVersionCode: Int,
+            installedVariant: String,
+        ): AvailableUpdate? {
+            val obj = runCatching { JsonParser.parseString(json) }.getOrNull() as? JsonObject ?: return null
+            val versionCode = obj.intOrNull("versionCode") ?: return null
+            val path = obj.stringOrNull("path")?.takeIf { APK_NAME.matches(it) } ?: return null
+            if (versionCode <= installedVersionCode) return null
+            val downloadUrl = manifestUrl.resolve(path) ?: return null
+            val variant = obj.stringOrNull("variant")
+            return AvailableUpdate(
+                versionName = obj.stringOrNull("versionName").orEmpty(),
+                versionCode = versionCode,
+                downloadUrl = downloadUrl.toString(),
+                requiresReinstall = variant != null && variant != installedVariant,
+            )
+        }
+
+        private fun JsonObject.stringOrNull(key: String): String? =
+            get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+
+        private fun JsonObject.intOrNull(key: String): Int? =
+            get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                ?.let { runCatching { it.asInt }.getOrNull() }
+    }
+}
