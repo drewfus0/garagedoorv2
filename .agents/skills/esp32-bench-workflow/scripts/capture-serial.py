@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture ESP8266 serial output cleanly, with optional reset and early-exit marker.
+"""Capture ESP32 serial output cleanly, with optional reset and early-exit marker.
 
 Works on Windows (COMx) and Linux/macOS (/dev/ttyUSB*, /dev/cu.*). Needs pyserial, which
 PlatformIO already installs alongside `pio`.
@@ -17,7 +17,7 @@ import time
 import serial
 from serial.tools import list_ports
 
-# USB-serial bridges used on WeMos/NodeMCU boards: WCH CH340/CH9102, Silicon Labs CP210x, FTDI.
+# USB-serial bridges used on LOLIN/WeMos/NodeMCU boards: WCH CH340/CH9102, Silicon Labs CP210x, FTDI.
 ESP_BRIDGE_VIDS = {0x1A86, 0x10C4, 0x0403}
 
 
@@ -39,14 +39,14 @@ def resolve_port(requested):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Capture serial logs from the WeMos D1 Mini Pro.")
+    parser = argparse.ArgumentParser(description="Capture serial logs from the LOLIN D32 PRO.")
     parser.add_argument("--port", default=None,
                         help="Serial port (e.g. COM5 or /dev/ttyUSB0). Default: auto-detect the single ESP board.")
     parser.add_argument("--baud", type=int, default=115200, help="Baud rate (default: 115200)")
     parser.add_argument("--duration", type=float, default=15.0,
                         help="Maximum capture time in seconds (default: 15)")
     parser.add_argument("--reset", action="store_true",
-                        help="Pulse RTS (with DTR released) to reboot the ESP8266 into normal boot")
+                        help="Pulse RTS (with DTR released) to reboot the ESP32 into normal boot")
     parser.add_argument("--until", default=None,
                         help="Stop early and exit 0 once this text appears in the output")
     parser.add_argument("--list", action="store_true", help="List serial ports and exit")

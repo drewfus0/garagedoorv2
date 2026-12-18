@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Android Network Security Policy does not support CIDR ranges in <domain-config>.
-  Local ESP8266 LAN/AP endpoints (arbitrary RFC1918 IPs discovered via mDNS and 192.168.4.1)
+  Local controller LAN/AP endpoints (arbitrary RFC1918 IPs discovered via mDNS and 192.168.4.1)
   require cleartext HTTP protected by HMAC-SHA256 challenge-response.
   All Firebase and Google cloud endpoints strictly require HTTPS.
 -->

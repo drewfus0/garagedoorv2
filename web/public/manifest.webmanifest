@@ -1,7 +1,7 @@
 {
   "name": "RainbowGarage v2",
   "short_name": "Garage",
-  "description": "Secure ESP8266 Garage Door Controller",
+  "description": "Secure Garage Door Controller",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f172a",

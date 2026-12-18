@@ -94,7 +94,7 @@ fun DashboardScreen(
             )
             else -> Triple(
                 "Reboot ${device.name}?",
-                "The ESP8266 will restart cleanly with the garage relay de-energized.",
+                "The controller will restart cleanly with the garage relay de-energized.",
                 "Reboot"
             )
         }

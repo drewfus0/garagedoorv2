@@ -519,7 +519,7 @@ async function handleConfirmedAction(
     },
     reboot: {
       title: `Reboot ${deviceName}?`,
-      message: "The ESP8266 will restart cleanly while keeping the garage relay de-energized.",
+      message: "The controller will restart cleanly while keeping the garage relay de-energized.",
       confirmLabel: "Reboot Device",
       sent: `Reboot command sent to ${deviceName}.`,
     },

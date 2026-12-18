@@ -1,5 +1,9 @@
 # Garage Door Controller v2 — Greenfield Build Blueprint
 
+> **Hardware update (2.1.0):** the firmware now targets a LOLIN D32 PRO (ESP32) and ESP8266 support was removed.
+> This blueprint is the original ESP8266-era design record; current wiring and constraints are in
+> `docs/HARDWARE.md` and `.agents/skills/esp32-bench-workflow/references/esp32-constraints.md`.
+
 A clean-slate architecture and implementation guide for rebuilding the ESP8266 Garage Door Controller from scratch.
 
 **Core Objective:** Reuse the existing WeMos D1 Mini Pro (ESP8266) hardware and wiring while replacing all firmware, backend rules, web UI, and mobile app code with a reliable, testable, and properly secured system.

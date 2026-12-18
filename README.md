@@ -1,12 +1,12 @@
 # Garage Door Controller v2
 
-Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Firebase Auth + RTDB security rules, HMAC-SHA256 local LAN control, mDNS discovery, verified OTA updates, a Vite + TypeScript PWA, and a Jetpack Compose Android app with Android Auto support.
+Clean-slate rebuild of the Garage Door Controller (ESP32, LOLIN D32 PRO) featuring strict Firebase Auth + RTDB security rules, HMAC-SHA256 local LAN control, mDNS discovery, verified OTA updates, a Vite + TypeScript PWA, and a Jetpack Compose Android app with Android Auto support.
 
 ## Architecture Overview
 
-- **Firmware (`firmware/`)**: PlatformIO project targeting WeMos D1 Mini Pro (`d1_mini_pro`) with a `native` unit-test environment.
-  - Non-blocking 300 ms relay pulse + cooldown state machine (`GPIO5` / `D1`).
-  - Debounced door reed sensor with configurable polarity (`GPIO4` / `D2`).
+- **Firmware (`firmware/`)**: PlatformIO project targeting the LOLIN D32 PRO (`lolin_d32_pro`, ESP32) with a `native` unit-test environment.
+  - Non-blocking 300 ms relay pulse + cooldown state machine (`GPIO26`, Panasonic AQY212EH solid-state relay).
+  - Debounced door reed sensor with configurable polarity (`GPIO4`).
   - LittleFS JSON configuration store (`/config.json`).
   - Multi-SSID WiFi STA + unique-password Captive AP fallback + periodic STA recovery.
   - Local JSON REST API (`/api/v1/*`) secured with single-use challenge-response HMAC-SHA256 and mDNS advertisement (`_garagedoor._tcp`).
@@ -22,7 +22,7 @@ Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Fireb
 - [API & Realtime Database Specification](docs/API_SPEC.md)
 - [Rebuild Blueprint](REBUILD_BLUEPRINT.md)
 - [Follow-Up Review Backlog](docs/FOLLOWUP_REVIEW.md)
-- [ESP8266 Bench & Firmware Workflow Skill](.agents/skills/esp8266-bench-workflow/SKILL.md)
+- [ESP32 Bench & Firmware Workflow Skill](.agents/skills/esp32-bench-workflow/SKILL.md)
 - [Cross-Stack Release & Verification Skill](.agents/skills/garage-release-checklist/SKILL.md)
 
 ## Prerequisites
@@ -35,7 +35,7 @@ Clean-slate rebuild of the ESP8266 Garage Door Controller featuring strict Fireb
 | **Android SDK** | Android app | Set `ANDROID_HOME` (or `sdk.dir` in `android/local.properties`). Gradle installs missing build-tools on first run. |
 | **`android/app/google-services.json`** | Android app | Gitignored; download it with the command in [step 5](#5-android-app--android-auto). The build fails without it, including unit tests. |
 | **PlatformIO Core** (`pio`) | Firmware builds and native unit tests | e.g. `pip install platformio`. |
-| **Host C compiler** (`gcc`) | `pio test -e native` | The native tests compile for your PC, not the ESP8266. Windows: MinGW-w64 (e.g. `winget install BrechtSanders.WinLibs.POSIX.UCRT`). Linux/macOS: system gcc/clang. |
+| **Host C compiler** (`gcc`) | `pio test -e native` | The native tests compile for your PC, not the ESP32. Windows: MinGW-w64 (e.g. `winget install BrechtSanders.WinLibs.POSIX.UCRT`). Linux/macOS: system gcc/clang. |
 | **USB serial access** | Flashing / serial monitor | Linux: add yourself to the `dialout` group (`sudo usermod -aG dialout $USER`, then log out and back in) for `/dev/ttyUSB*`. |
 
 ### Running two JDKs side by side
@@ -76,14 +76,14 @@ cd firmware
 pio test -e native
 ```
 
-Build for WeMos D1 Mini Pro:
+Build for the LOLIN D32 PRO:
 ```bash
 cd firmware
-pio run -e d1_mini_pro
+pio run -e lolin_d32_pro
 ```
 
 ### 3. Provision Device Cloud Credentials & Verified OTA
-Push Firebase device credentials to an ESP8266 over its HMAC-authenticated LAN API:
+Push Firebase device credentials to the controller over its HMAC-authenticated LAN API:
 ```bash
 ./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
 ```
@@ -92,7 +92,7 @@ Build and sign `firmware.bin`, generate SHA-256 `version.json`, rebuild the web 
 ```bash
 ./scripts/release-firmware.sh --project rainbowgarage-v2
 ```
-Devices on 2.0.0-alpha.9+ only install images signed with the OTA release key. The script reads the RSA private key from `$OTA_SIGNING_KEY` or `~/.garagedoor/ota_signing_private.pem`; its public half is `firmware/include/ota_signing_key.h`. The private key is not in the repo. Copy it to each machine you release from and keep a backup: without it, firmware can only be updated over USB.
+Devices only install images signed with the OTA release key, published per board under `ota/<board>/`. The script reads the RSA private key from `$OTA_SIGNING_KEY` or `~/.garagedoor/ota_signing_private.pem`; its public half is `firmware/include/ota_signing_key.h`. The private key is not in the repo. Copy it to each machine you release from and keep a backup: without it, firmware can only be updated over USB.
 
 ### 4. Web App (PWA)
 Copy `web/.env.example` to `web/.env` (gitignored) and run:

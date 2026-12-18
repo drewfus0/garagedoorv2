@@ -1,28 +1,28 @@
 ---
-name: esp8266-bench-workflow
+name: esp32-bench-workflow
 description: >-
-  Builds, unit-tests, flashes, monitors, and bench-tests the ESP8266 (WeMos D1
-  Mini Pro) firmware in `firmware/`. Use when modifying firmware source files,
+  Builds, unit-tests, flashes, monitors, and bench-tests the ESP32 (LOLIN D32
+  PRO) firmware in `firmware/`. Use when modifying firmware source files,
   running PlatformIO native unit tests, flashing over USB (COMx on Windows,
   /dev/ttyUSB* on Linux), capturing serial logs, testing the local HMAC-SHA256
-  REST API (`/api/v1/*`), or troubleshooting BearSSL TLS and heap usage.
+  REST API (`/api/v1/*`), or troubleshooting mbedTLS, OTA, and heap usage.
 ---
 
-# ESP8266 Bench & Firmware Workflow
+# ESP32 Bench & Firmware Workflow
 
-Runbook for safely developing, testing, flashing, and bench-verifying the WeMos D1 Mini Pro (`d1_mini_pro`) firmware.
+Runbook for safely developing, testing, flashing, and bench-verifying the LOLIN D32 PRO (`lolin_d32_pro`) firmware.
 Toolchain setup (PlatformIO, host `gcc`, serial permissions) is in the README "Prerequisites" section.
 
 ## 1. Critical Hardware & Memory Rules
 
-Read [esp8266-constraints.md](./references/esp8266-constraints.md) before editing `firmware/src/` (especially `cloud_client`, `ota_updater`, `relay_controller`, or `platformio.ini`).
+Read [esp32-constraints.md](./references/esp32-constraints.md) before editing `firmware/src/` (especially `cloud_client`, `ota_updater`, `relay_controller`, or `platformio.ini`).
 
 Top non-negotiables:
-1. **Pure C11 for Native-Tested Core Logic:** The `native` test environment compiles only `relay_controller.c`, `door_sensor.c`, `hmac_auth.c`, and `command_guard.c` with `-std=c11 -Werror`. Keep safety and protocol logic in these pure C modules (`extern "C"` headers, no Arduino types) so it stays unit-testable on the host.
-2. **Relay Boot & Pulse Safety:** Force `GPIO5` (`PIN_GARAGE_RELAY`) `LOW` before `pinMode(..., OUTPUT)` at the start of `setup()`. Never run blocking BearSSL TLS handshakes, WiFi scans, or flash writes while `relay_controller_is_energized()` is `true`.
+1. **Pure C11 for Native-Tested Core Logic:** The `native` test environment compiles only `relay_controller.c`, `door_sensor.c`, `hmac_auth.c`, and `command_guard.c` with `-std=c11 -Werror`. Keep safety and protocol logic in these pure C modules (`extern "C"` headers, no Arduino types) so it stays unit-testable on the host. `hmac_auth.c` has one portable SHA-256/HMAC used both on the device and in the tests.
+2. **Relay Boot & Pulse Safety:** Force `GPIO26` (`PIN_GARAGE_RELAY`) `LOW` before `pinMode(..., OUTPUT)` at the start of `setup()`. Never run blocking TLS handshakes, WiFi scans, or flash writes while `relay_controller_is_energized()` is `true`. Never move the relay to a strapping pin.
 3. **One Press Per Request:** The relay moves a real door. A second pulse stops or reverses it. Never add a retry, fallback, or replay path that could pulse again when an earlier request may already have been executed.
-4. **Single-Active-TLS Ceiling (~80 KB DRAM):** Never keep `restSsl` and `streamSsl` open concurrently, and never call `setInsecure()`. Use `BearSSL::X509List` with the pinned Root CAs in `firmware/src/root_certs.h`.
-5. **4 KB Stack Limit:** Never allocate buffers larger than `512` bytes on the ESP8266 `cont` loop stack; keep HTML/CA bundles in `PROGMEM` and large temporary buffers heap-allocated.
+4. **Pinned TLS only:** Never call `setInsecure()`. Use `setCACert()` with the pinned Root CAs in `firmware/src/root_certs.h`, and keep the 15 s handshake timeout.
+5. **Signed OTA only:** Never mark an OTA slot bootable (`Update.end(true)`) before the manifest SHA-256 and the RSA release signature have both been verified.
 
 ## 2. Standard Workflows
 
@@ -33,33 +33,33 @@ cd firmware && pio test -e native
 ```
 
 ### Firmware Compile & Memory Check
-Verify the build compiles cleanly and check static DRAM usage in the build summary (keep static RAM ≤ 48% so post-boot `freeHeap` stays ≥ 36 KB):
+Verify the build compiles without warnings and check the RAM/Flash summary:
 ```bash
-cd firmware && pio run -e d1_mini_pro
+cd firmware && pio run -e lolin_d32_pro
 ```
-The first build downloads the ESP8266 toolchain into `~/.platformio`.
+The first build downloads the ESP32 toolchain into `~/.platformio`. If it fails with `No module named 'intelhex'`, install it into the Python that runs PlatformIO (`pio system info` shows it): `python -m pip install --user intelhex`.
 
 ### USB Flashing
 1. Find the board's serial port (works on Windows, Linux, and macOS):
    ```bash
    pio device list
    ```
-   Look for a CH340 / CP210x / FTDI entry (`COMx` on Windows, `/dev/ttyUSB*` on Linux). If the port is busy, close any open serial monitor first; on Linux `fuser -v /dev/ttyUSB*` shows the holder. Report unknown holders to the user rather than killing them.
+   Look for the CH340 entry (`COMx` on Windows, `/dev/ttyUSB*` on Linux). If the port is busy, close any open serial monitor first; on Linux `fuser -v /dev/ttyUSB*` shows the holder. Report unknown holders to the user rather than killing them.
 2. Ensure `firmware/include/secrets.h` exists (copied from `firmware/include/secrets.h.example`, gitignored). Without it the build falls back to the empty example values (no WiFi/Firebase bootstrap, OTA disabled).
-3. Upload at the `upload_speed` from `platformio.ini` (`460800`), substituting the detected port:
+3. Upload (auto-reset via the CH340 RTS/DTR circuit; no buttons needed):
    ```bash
-   cd firmware && pio run -e d1_mini_pro -t upload --upload-port COM5          # Windows
-   cd firmware && pio run -e d1_mini_pro -t upload --upload-port /dev/ttyUSB0  # Linux
+   cd firmware && pio run -e lolin_d32_pro -t upload --upload-port COM5          # Windows
+   cd firmware && pio run -e lolin_d32_pro -t upload --upload-port /dev/ttyUSB0  # Linux
    ```
-   Flashing preserves LittleFS (`/config.json`, WiFi, Firebase credentials, `localSecret`).
+   Flashing the app preserves LittleFS (`/config.json`, WiFi, Firebase credentials, `localSecret`). `pio run -t erase` wipes everything, including the device's secrets.
 
 ### Serial Log Capture
-For interactive viewing: `cd firmware && pio device monitor` (115200 baud from `platformio.ini`).
+For interactive viewing: `cd firmware && pio device monitor` (115200 baud, with the ESP32 exception decoder).
 
 For scripted capture with an early-exit marker, use [capture-serial.py](./scripts/capture-serial.py). It auto-detects a single attached board and uses the pyserial that PlatformIO installs:
 ```bash
-python .agents/skills/esp8266-bench-workflow/scripts/capture-serial.py --list
-python .agents/skills/esp8266-bench-workflow/scripts/capture-serial.py \
+python .agents/skills/esp32-bench-workflow/scripts/capture-serial.py --list
+python .agents/skills/esp32-bench-workflow/scripts/capture-serial.py \
   --duration 20 --reset --until "Opened command SSE stream"
 ```
 - Exit code `0` = marker seen (or no marker requested), `2` = marker not seen before `--duration`, `1` = port error.
@@ -74,7 +74,7 @@ Test `/api/v1/*` endpoints over mDNS or the AP IP (`192.168.4.1`) with [scripts/
 `POST /api/v1/toggle` pulses the real relay. Confirm with the user before toggling a door that is installed.
 
 ### Cloud Credential Provisioning
-Push Firebase device credentials to an ESP8266 over LAN without reflashing:
+Push Firebase device credentials to the controller over LAN without reflashing:
 ```bash
 ./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
 ```
@@ -82,9 +82,10 @@ Push Firebase device credentials to an ESP8266 over LAN without reflashing:
 ## 3. Validation Checkpoints
 
 - `pio test -e native` reports all test cases `PASSED`.
-- `pio run -e d1_mini_pro` succeeds with static RAM ≤ 48%.
-- Boot serial log shows `freeHeap` ≥ 36 KB before WiFi/TLS, `NTP synced`, `event (authTask): ready`, and `Opened command SSE stream`.
+- `pio run -e lolin_d32_pro` succeeds with no warnings from `src/`.
+- Boot serial log shows `freeHeap`, `NTP synced`, `event (authTask): ready`, and `Opened command SSE stream`.
 - `GET /api/v1/status` returns `200 OK` with `"firebaseConnected":true`, and an unsigned `POST /api/v1/toggle` returns `401 Unauthorized`.
+- The bench checklist in `docs/HARDWARE.md` passes before the board is connected to the opener.
 
 ## 4. Finishing Up
 

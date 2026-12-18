@@ -23,7 +23,7 @@ data class DiscoveredLanDevice(
 )
 
 /**
- * Discovers ESP8266 controllers advertising `_garagedoor._tcp.` on the home LAN via Android NsdManager.
+ * Discovers garage controllers advertising `_garagedoor._tcp.` on the home LAN via Android NsdManager.
  * Replaces brute-force 254-IP subnet scanning with instant zero-scan mDNS discovery.
  */
 class NsdDiscoveryManager(context: Context) {
@@ -246,9 +246,9 @@ class NsdDiscoveryManager(context: Context) {
 }
 
 /**
- * Selects the best host address for contacting an ESP8266 controller over HTTP:
+ * Selects the best host address for contacting a garage controller over HTTP:
  * prefers IPv4 (`Inet4Address`), falling back to a non-link-local IPv6 address.
- * Skips IPv6 link-local addresses (`fe80::...%iface`) which break OkHttp URLs against ESP8266.
+ * Skips IPv6 link-local addresses (`fe80::...%iface`) which break OkHttp URLs against the controller.
  */
 internal fun selectPreferredHostAddress(addresses: List<InetAddress>): String? {
     val ipv4 = addresses.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }

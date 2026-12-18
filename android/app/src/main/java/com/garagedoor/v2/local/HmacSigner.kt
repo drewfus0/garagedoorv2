@@ -4,7 +4,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Computes HMAC-SHA256 signatures matching the ESP8266 firmware (`hmac_auth.c`).
+ * Computes HMAC-SHA256 signatures matching the controller firmware (`hmac_auth.c`).
  * Canonical payload: `METHOD + "\n" + PATH + "\n" + NONCE + "\n" + BODY`.
  */
 object HmacSigner {

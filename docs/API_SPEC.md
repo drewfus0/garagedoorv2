@@ -2,7 +2,7 @@
 
 ## Timestamp Convention
 
-- `*Sec`: Unix epoch seconds (used by ESP8266 NTP / uptime telemetry).
+- `*Sec`: Unix epoch seconds (used by the controller's NTP / uptime telemetry).
 - `*Ms`: Unix epoch milliseconds (used by Firebase `ServerValue.TIMESTAMP`).
 
 ---
@@ -108,7 +108,7 @@
 
 ---
 
-## Local ESP8266 JSON REST API (`/api/v1/`)
+## Local Controller JSON REST API (`/api/v1/`)
 
 All responses use `Content-Type: application/json`.
 
@@ -150,21 +150,24 @@ All responses use `Content-Type: application/json`.
 
 ---
 
-## Verified OTA Manifest (`/ota/version.json`)
+## Verified OTA Manifest (`/ota/<board>/version.json`)
 
-Served over HTTPS from the hardcoded Firebase Hosting origin (`https://rainbowgarage-v2.web.app/ota/`):
+Served over HTTPS from the hardcoded Firebase Hosting origin, one channel per board (`OTA_BOARD` in
+`firmware/include/version.h`), e.g. `https://rainbowgarage-v2.web.app/ota/lolin_d32_pro/`:
 
 ```json
 {
-  "version": "2.0.0-alpha.9",
-  "size": 582388,
+  "version": "2.1.0-alpha.1",
+  "board": "lolin_d32_pro",
+  "size": 1178832,
   "sha256": "<64-char-lowercase-hex-sha256 of the signed file>",
-  "path": "firmware-2.0.0-alpha.9.bin",
+  "path": "firmware-2.1.0-alpha.1.bin",
   "signed": true,
   "builtAtUtc": "2026-12-17T15:40:44Z"
 }
 ```
 
-- Verified via pinned Root CA (`BearSSL::X509List` in `PROGMEM`, never `setInsecure()`).
-- Binary fetched in 2 KB HTTP Range slices (`206 Partial Content`) over a reused Keep-Alive TLS session with a 4 KB BearSSL RX buffer; exact byte count and streaming SHA-256 digest must match before `Update.end(true)` and reboot.
-- **Signed images (2.0.0-alpha.9+):** the file is `image || RSA-2048 PKCS#1 v1.5 SHA-256 signature (256 B) || uint32_le(256)`. `Update.end()` verifies the signature against the public key in `firmware/include/ota_signing_key.h` and refuses to boot an unsigned or tampered image (`signature_invalid`). `scripts/release-firmware.sh` signs with the private key from `$OTA_SIGNING_KEY` or `~/.garagedoor/ota_signing_private.pem` (never in the repo).
+- Verified via pinned Root CAs (`setCACert` with `root_certs.h`, mbedTLS; never `setInsecure()`).
+- The device rejects a manifest whose `board` is not its own `OTA_BOARD`.
+- Binary fetched in 16 KB HTTP Range slices (`206 Partial Content`) over a reused Keep-Alive TLS session into the inactive OTA slot; exact byte count and streaming SHA-256 digest must match.
+- **Signed images:** the file is `image || RSA-2048 PKCS#1 v1.5 SHA-256 signature (256 B) || uint32_le(256)`. The firmware verifies the signature over the image with mbedTLS against the public key in `firmware/include/ota_signing_key.h` before `Update.end(true)` makes the slot bootable, and refuses an unsigned or tampered image (`signature_invalid`). `scripts/release-firmware.sh` signs with the private key from `$OTA_SIGNING_KEY` or `~/.garagedoor/ota_signing_private.pem` (never in the repo).

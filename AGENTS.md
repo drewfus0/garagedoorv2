@@ -8,8 +8,9 @@
 
 ## Workflow skills
 Project runbooks live in `.agents/skills/` (not auto-loaded by every agent, so read them directly):
-- `esp8266-bench-workflow/SKILL.md`: firmware edits, native tests, flashing, serial capture, LAN API bench tests.
-  Read `references/esp8266-constraints.md` before touching `firmware/src/`.
+- `esp32-bench-workflow/SKILL.md`: firmware edits, native tests, flashing, serial capture, LAN API bench tests.
+  Read `references/esp32-constraints.md` before touching `firmware/src/`. Hardware is a LOLIN D32 PRO (ESP32);
+  ESP8266 support was removed in 2.1.0.
 - `garage-release-checklist/SKILL.md`: full verification (`scripts/verify-all.sh`), OTA releases, web and rules deploys.
 
 ## Local toolchain gotchas

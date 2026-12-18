@@ -1,43 +1,59 @@
-# ESP8266 Hardware, Memory, TLS & OTA Constraints
+# ESP32 (LOLIN D32 PRO) Hardware, Memory, TLS & OTA Constraints
 
-Reference notes captured from live WeMos D1 Mini Pro (`d1_mini_pro`) bench testing.
+Reference notes for the LOLIN D32 PRO v2.0.0 (`lolin_d32_pro`) firmware. Wiring and pin rationale are in
+`docs/HARDWARE.md`.
 
 ## 1. GPIO Pinout & Timing
 
-| Function | GPIO | Label | Mode | Behavior |
-| :--- | :---: | :---: | :--- | :--- |
-| **Garage Relay** | `GPIO5` | `D1` | `OUTPUT` | Idle `LOW`. Non-blocking `300 ms` `HIGH` pulse + `300 ms` `LOW` cooldown (`RELAY_DEFAULT_PULSE_MS`, `RELAY_DEFAULT_COOLDOWN_MS`). |
-| **Door Reed Sensor** | `GPIO4` | `D2` | `INPUT_PULLUP` | `50 ms` software debounce. Default `HIGH` = `closed`, `LOW` = `open` (configurable via `sensorInverted`). |
-| **Status LED** | `GPIO2` | `D4` | `OUTPUT` | `LED_BUILTIN` (active `LOW`). Double-blink in AP mode, fast blink connecting STA, heartbeat flash when connected. |
+| Function | GPIO | Mode | Behavior |
+| :--- | :---: | :--- | :--- |
+| **Garage Relay** (AQY212EH via 330 ohm) | `GPIO26` | `OUTPUT` | Idle `LOW`. Non-blocking `300 ms` `HIGH` pulse + `300 ms` `LOW` cooldown (`RELAY_DEFAULT_PULSE_MS`, `RELAY_DEFAULT_COOLDOWN_MS`). |
+| **Door Reed Sensor** | `GPIO4` | `INPUT_PULLUP` | `50 ms` software debounce (board also has a 10k pull-up). Default `HIGH` = `closed`, `LOW` = `open` (configurable via `sensorInverted`). |
+| **Status LED** | `GPIO5` | `OUTPUT` | Onboard `LED_BUILTIN` (active `LOW`). Double-blink in AP mode, fast blink connecting STA, heartbeat flash when connected. |
 
-- `GPIO5` and `GPIO4` are not boot-strapping pins and do not glitch `HIGH` on power-on or reset.
+- `GPIO26` is not a strapping pin and is never driven during reset or by the boot ROM.
 - `setup()` executes `digitalWrite(PIN_GARAGE_RELAY, LOW)` before `pinMode(PIN_GARAGE_RELAY, OUTPUT)`.
+- Never move the relay to a strapping pin (`0/2/5/12/15`) or `GPIO16/17` (PSRAM). `GPIO5` toggles during boot.
 
-## 2. DRAM Budget (81,920 B Total)
+## 2. Memory & Flash
 
-- **Static RAM:** ~37.7 KB (`~46.1%` at 2.0.0-alpha.9) across `.bss` (~27.3 KB), `.rodata` (~7.9 KB), and `.data` (~1.6 KB). Keep HTML UI and Root CA PEM bundles in `PROGMEM`, never DRAM.
-- **Dynamic Heap Stages:**
-  - After `setup()`: **~37.8 KB** free
-  - After WiFi STA + mDNS + `FirebaseClient` init: **~24.7 KB** free
-  - While `streamSsl` SSE is open: **~9.0–9.5 KB** free
-  - During OTA after `gCloud.stop()`: **~33 KB** free
+- ~320 KB internal DRAM; static RAM is ~15.6 % at 2.1.0-alpha.1, so heap is no longer the tight constraint it was
+  on the ESP8266. PSRAM (4 MB usable) is not used.
+- `default_16MB.csv`: two 6.25 MB OTA slots; firmware is ~1.2 MB. LittleFS mounts the `spiffs` data partition.
+- `loop()` runs in the Arduino loop task (8 KB stack): keep large buffers on the heap.
+- Boot log prints `freeHeap`, `maxAlloc` and `psram`; `/api/v1/status` reports `freeHeap`.
 
-## 3. CloudClient Single-Active-TLS & Rapid-Tap Design
+## 3. CloudClient TLS & Rapid-Tap Design
 
-- ESP8266 cannot hold both `streamSsl` (SSE) and `restSsl` (HTTPS writes) concurrently because a second BearSSL handshake requires ~14–16 KB of contiguous heap.
-- `CloudClient` pauses `streamSsl` before `restSsl` writes or token refresh, and uses `BearSSL::Session` resumption on both clients (`setBufferSizes(2048, 1024)` for `restSsl`, `(2048, 512)` for `streamSsl`).
-- **Debounced `commandAck`:** Toggle/cooldown/stale acks wait `2500 ms` (`ACK_DEBOUNCE_MS`) of quiet time before pausing SSE, keeping the SSE stream continuously hot during rapid ~1 s cloud taps. (`ota_scheduled` and `rebooting` acks flush immediately.)
+- TLS is mbedTLS through `WiFiClientSecure` with the pinned Root CAs from `src/root_certs.h` (`setCACert`). Never call
+  `setInsecure()`. Certificate validity is checked against the system clock, so nothing TLS starts before NTP sync.
+- `setHandshakeTimeout(15)` bounds a stalled handshake (the core's default is 120 s, which would freeze `loop()`).
+- The one-TLS-session-at-a-time flow from the ESP8266 build is kept: `CloudClient` pauses `streamSsl` (SSE) before
+  `restSsl` writes or token refresh. The ESP32 has the heap to hold both, so this could be simplified later, but it
+  is the proven ordering for acks and writes.
+- **Debounced `commandAck`:** Toggle/cooldown/stale acks wait `2500 ms` (`ACK_DEBOUNCE_MS`) of quiet time before pausing SSE, keeping the SSE stream continuously hot during rapid ~1 s cloud taps. (`ota_scheduled`, `rebooting` and `secret_rotated` acks flush immediately.)
 - **Config durability:** `ConfigStore::save()` writes `/config.tmp`, moves the current `/config.json` to `/config.bak`, then promotes the temp file. `load()` tries `/config.json`, `/config.tmp`, then `/config.bak`; only if all are unreadable does it keep the broken file as `/config.corrupt` and start from defaults (which generates a new `localSecret`). Config mutations roll back in memory when the save fails (`saveOrRollback`).
 - **Anti-Replay Persistence:** `ConfigStore::saveLastHandledCommandId` writes only `/last_cmd.txt` instead of re-serializing all of `/config.json` on every toggle.
 - **Real-Time Relay Guard:** `CloudClient::loop()` returns immediately while `relay_controller_is_energized()` is `true`, so no new TLS handshake starts during a pulse and the pulse is never stretched.
-- **Full-length pulse:** `relay_controller_trigger()` only *arms* the pulse. Its timer starts on the first `relay_controller_tick()`, which is the call in `syncRelayOutput()` that drives `GPIO5` `HIGH`, so work between the command and the pin write delays the pulse but never shortens it. Only `syncRelayOutput()` may call `relay_controller_tick()` (`handleWifiScan` deliberately doesn't).
+- **Full-length pulse:** `relay_controller_trigger()` only *arms* the pulse. Its timer starts on the first `relay_controller_tick()`, which is the call in `syncRelayOutput()` that drives the relay pin `HIGH`, so work between the command and the pin write delays the pulse but never shortens it. Only `syncRelayOutput()` may call `relay_controller_tick()` (`handleWifiScan` deliberately doesn't).
 
-## 4. Verified OTA over Firebase Hosting (Fastly CDN)
+## 4. Randomness & Identity
 
-- `firebase/firebase.json` serves `/ota/version.json` with `Cache-Control: no-cache, no-store, must-revalidate` and `/ota/*.bin` (`firmware-<ver>.bin`) with `Cache-Control: public, max-age=31536000, immutable` so Fastly honors HTTP `Range` (`206 Partial Content` + exact `Content-Length`).
+- `ConfigStore::fillRandomBytes()` uses `esp_fill_random()`. It is only a true RNG while the radio or the ADC noise
+  source runs, so when WiFi is off (the first-boot `localSecret`) it wraps the call in
+  `bootloader_random_enable()/disable()`.
+- `deviceId` = last 3 bytes of the factory eFuse MAC as 6 lowercase hex chars (same scheme as the old ESP8266 chip
+  ID). New hardware therefore means a new `deviceId` and a fresh provisioning.
+
+## 5. Verified, Signed OTA over Firebase Hosting (Fastly CDN)
+
+- Per-board channel: devices fetch `OTA_BASE_URL/<OTA_BOARD>/version.json` (`OTA_BOARD` = `lolin_d32_pro` in
+  `include/version.h`) and refuse a manifest whose `"board"` differs.
+- `firebase/firebase.json` serves `/ota/**/version.json` with `Cache-Control: no-cache, no-store, must-revalidate` and `/ota/**/*.bin` with `Cache-Control: public, max-age=31536000, immutable` so Fastly honors HTTP `Range` (`206 Partial Content` + exact `Content-Length`).
 - `OtaUpdater::checkAndUpdate()`:
-  1. Runs only after `gCloud.stop()` frees ~33 KB heap and while the relay is idle.
-  2. Pre-allocates its `2048`-byte `sliceBuf` on the heap **before** `BearSSL::WiFiClientSecure` and `Update.begin()` to prevent heap fragmentation.
-  3. Fetches `version.json` and binary `2 KB` `Range` slices over a reused `4096/1024` Keep-Alive TLS session (so 16 KB CDN TLS records cannot overflow BearSSL).
-  4. Hashes streamed bytes with BearSSL SHA-256 and aborts (`Update.end(false)`) without rebooting on any length, version, or constant-time hash mismatch.
-- **Signed images:** `checkAndUpdate()` installs a BearSSL `HashSHA256` + `SigningVerifier` (RSA-2048 public key from `include/ota_signing_key.h`, copied from PROGMEM to heap only during the attempt) before `Update.begin()`. `Update.end()` verifies the trailing signature over the whole image and refuses unsigned or tampered firmware (`OtaResult::SIGNATURE_INVALID`). The manifest SHA-256 stays as an early integrity check.
+  1. Runs only after `gCloud.stop()` and while the relay is idle.
+  2. Fetches the binary in `16 KB` `Range` slices over a kept-alive TLS session, buffering each whole slice before it touches flash or the hashes.
+  3. Streams the app image into the inactive OTA slot (`Update.begin(imageSize)`); the 260-byte trailer (signature + length) is kept aside.
+  4. Checks, in order: SHA-256 of the whole file against the manifest (constant time), trailer length `256`, the RSA-2048 PKCS#1 v1.5 signature over SHA-256(image) with the key in `include/ota_signing_key.h` (mbedTLS `mbedtls_pk_verify`), then `Update.end(true)` validates the ESP32 image and switches the boot slot. Any failure calls `Update.abort()` and the device keeps running the current slot.
+- Arduino-ESP32 2.0.17's `Update` has no built-in signature support, which is why verification is done in
+  `ota_updater.cpp`. Re-check this if the core is upgraded.
