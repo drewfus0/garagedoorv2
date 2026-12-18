@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --test \"tests/**/*.test.ts\"",
     "preview": "vite preview",
-    "deploy": "../scripts/deploy-web.sh --project rainbowgarage-v2"
+    "deploy": "bash ../scripts/deploy-web.sh --project rainbowgarage-v2"
   },
   "dependencies": {
     "firebase": "^13.4.0"
