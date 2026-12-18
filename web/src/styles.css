@@ -498,10 +498,16 @@ button:focus-visible {
   color: var(--brand);
   background-color: var(--bg);
   border: 1px solid var(--brand);
+  /* Always laid out (one line) so the card doesn't jump when a status appears or fades. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: opacity 0.2s ease, visibility 0.2s;
 }
 
-.toggle-status[hidden] {
-  display: none;
+.toggle-status:not(.is-visible) {
+  opacity: 0;
+  visibility: hidden;
 }
 
 .meta-list {

@@ -1,5 +1,6 @@
 package com.garagedoor.v2.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -49,6 +50,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import com.garagedoor.v2.data.DeviceAccessLevel
@@ -524,26 +528,34 @@ private fun DeviceCard(
 private fun RecentToggleBanner(deviceId: String, event: ToggleEvent?) {
     val shownKeys = remember(deviceId) { mutableSetOf<String>() }
     var visible by remember(deviceId) { mutableStateOf<ToggleEvent?>(null) }
+    // Kept after the event ends so the text stays while fading out.
+    var label by remember(deviceId) { mutableStateOf("") }
     LaunchedEffect(deviceId, event?.key) {
         val e = event ?: return@LaunchedEffect
         if (!shownKeys.add(e.key) || !ToggleActivity.isFresh(e)) return@LaunchedEffect
+        label = "✓ ${e.label}"
         visible = e
         delay(ToggleActivity.SHOW_MS)
         if (visible?.key == e.key) visible = null
     }
-    visible?.let { e ->
-        Spacer(modifier = Modifier.height(8.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.tertiaryContainer,
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = "✓ ${e.label}",
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
-        }
+    // Always laid out (one line) so the card's contents don't move when the status appears or disappears.
+    val alpha by animateFloatAsState(if (visible != null) 1f else 0f, label = "toggleStatusAlpha")
+    Spacer(modifier = Modifier.height(8.dp))
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(alpha)
+            .then(if (visible == null) Modifier.clearAndSetSemantics {} else Modifier)
+    ) {
+        Text(
+            text = label.ifEmpty { " " },
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
     }
 }

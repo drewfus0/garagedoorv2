@@ -163,8 +163,8 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
 
   secondaryWrap.append(otaBtn, rebootBtn, rotateBtn, copyBtn);
   actionsWrap.append(toggleBtn, secondaryWrap);
-  const toggleStatusEl = el("div", "toggle-status");
-  toggleStatusEl.hidden = true;
+  // Holds its place while empty (see .toggle-status) so showing a status doesn't move the card's contents.
+  const toggleStatusEl = el("div", "toggle-status", "\u00a0");
   toggleStatusEl.setAttribute("role", "status");
   card.append(top, doorBannerEl, toggleStatusEl, dl, actionsWrap);
 
@@ -234,10 +234,10 @@ function patchToggleStatus(handle: DeviceCardHandle, device: DeviceRecord, ctx: 
   handle.shownToggleKeys.add(event.key);
   if (!isFreshToggle(event, nowMs)) return;
   handle.toggleStatusEl.textContent = `✓ ${event.label}`;
-  handle.toggleStatusEl.hidden = false;
+  handle.toggleStatusEl.classList.add("is-visible");
   window.clearTimeout(handle.toggleStatusTimer);
   handle.toggleStatusTimer = window.setTimeout(() => {
-    handle.toggleStatusEl.hidden = true;
+    handle.toggleStatusEl.classList.remove("is-visible");
   }, TOGGLE_STATUS_SHOW_MS);
 }
 
