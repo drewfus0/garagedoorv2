@@ -610,6 +610,45 @@ describe("Device account permissions", () => {
   });
 });
 
+describe("LAN toggle feed (localToggle)", () => {
+  const ENTRY = { status: "executed", from: "192.168.1.42", atSec: 1730000700 };
+
+  it("the device can publish its latest LAN toggle; toggle members and admins can read it", async () => {
+    const deviceDb = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(set(ref(deviceDb, `/devices/${DEVICE_A_ID}/localToggle`), ENTRY));
+    await assertSucceeds(
+      set(ref(deviceDb, `/devices/${DEVICE_A_ID}/localToggle`), { ...ENTRY, status: "cooldown" })
+    );
+    for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID, USER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/localToggle`)));
+    }
+  });
+
+  it("rejects malformed entries, deletion, and other devices", async () => {
+    const deviceDb = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    const path = `/devices/${DEVICE_A_ID}/localToggle`;
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, status: "opened" }));
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, from: "x" }));
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, atSec: "now" }));
+    await assertFails(set(ref(deviceDb, path), { status: "executed", from: "192.168.1.42" }));
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, by: "someone" }));
+    await assertFails(remove(ref(deviceDb, path)));
+    await assertFails(set(ref(deviceDb, `/devices/${DEVICE_B_ID}/localToggle`), ENTRY));
+  });
+
+  it("users cannot write it, and outsiders or other devices cannot read it", async () => {
+    for (const uid of [TOGGLE_MEMBER_UID, MANAGER_UID, USER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/localToggle`), ENTRY));
+    }
+    for (const uid of [UNAUTHORIZED_UID, DEVICE_B_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/localToggle`)));
+    }
+  });
+});
+
 describe("Device enrollment (admin maps a new device account)", () => {
   const NEW_DEVICE_UID = "device-uid-new";
   const NEW_DEVICE_ID = "9cba9d";

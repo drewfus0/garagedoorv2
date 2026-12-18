@@ -156,6 +156,13 @@ void loop() {
     if (gLocalApi.consumeCloudCredentialsChanged()) {
         gCloud.onCredentialsChanged();
     }
+    {
+        String from;
+        bool executed = false;
+        if (gLocalApi.consumeLocalToggle(from, executed)) {
+            gCloud.onLocalToggle(from, executed);
+        }
+    }
 
     // 5. Firebase Cloud sync (NTP + Email/Password auth + RTDB command stream).
     gCloud.loop();

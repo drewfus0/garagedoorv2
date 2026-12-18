@@ -172,6 +172,13 @@ void CloudClient::onSecretPublishFailed() {
     Serial.println(F("[cloud] localSecret upload failed; retrying in 30 s"));
 }
 
+void CloudClient::onLocalToggle(const String &from, bool executed) {
+    localToggleFrom_ = from;
+    localToggleExecuted_ = executed;
+    localToggleAtSec_ = currentEpochSec();
+    localTogglePending_ = true;
+}
+
 void CloudClient::onCredentialsChanged() {
     Serial.println(F("[cloud] Firebase credentials updated; restarting cloud client"));
     stop();
@@ -329,6 +336,20 @@ void CloudClient::publishCommandAck(const String &cmdId, const char *status) {
     ackPending_ = true;
 }
 
+void CloudClient::publishLocalToggle() {
+    JsonDocument doc;
+    doc["status"] = localToggleExecuted_ ? "executed" : "cooldown";
+    doc["from"] = localToggleFrom_;
+    doc["atSec"] = localToggleAtSec_;
+
+    String json;
+    serializeJson(doc, json);
+
+    String path = "/devices/" + store_->config().deviceId + "/localToggle";
+    impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setLocalToggle");
+    localTogglePending_ = false;
+}
+
 void CloudClient::flushPendingWrites() {
     if (impl_ == nullptr || !ready_) {
         return;
@@ -345,6 +366,10 @@ void CloudClient::flushPendingWrites() {
             String path = "/devices/" + store_->config().deviceId + "/commandAck";
         impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setAck");
         ackPending_ = false;
+    }
+
+    if (localTogglePending_) {
+        publishLocalToggle();
     }
 
     if (metaDirty_) {
@@ -535,7 +560,7 @@ void CloudClient::loop() {
     // Acks are sent right away (no debounce needed now that writes don't interrupt the stream);
     // a newer ack replaces one that is still queued, so rapid taps report the latest outcome.
     bool secretReadyToFlush = secretDirty_ && (int32_t)(nowMs - secretRetryAtMs_) >= 0;
-    if ((ackPending_ || stateDirty_ || metaDirty_ || secretReadyToFlush) &&
+    if ((ackPending_ || localTogglePending_ || stateDirty_ || metaDirty_ || secretReadyToFlush) &&
         impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
     }

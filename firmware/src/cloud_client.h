@@ -32,6 +32,8 @@ public:
     void onDoorStateChanged();
     void onMetaChanged();
     void onCredentialsChanged();
+    // Queues the latest LAN toggle for /devices/<id>/localToggle (a newer one replaces a queued one).
+    void onLocalToggle(const String &from, bool executed);
 
     bool isConnected() const { return ready_ && !stopped_; }
     bool isTimeSynced() const;
@@ -55,6 +57,7 @@ private:
     void publishLocalSecret();
     void publishState();
     void publishCommandAck(const String &cmdId, const char *status);
+    void publishLocalToggle();
     void handleCommandJson(const String &payload);
 
     struct Impl;
@@ -82,6 +85,10 @@ private:
     bool ackPending_ = false;
     String pendingAckId_;
     String pendingAckStatus_;
+    bool localTogglePending_ = false;
+    bool localToggleExecuted_ = false;
+    String localToggleFrom_;
+    uint32_t localToggleAtSec_ = 0;
     uint32_t lastHeartbeatMs_ = 0;
     uint32_t bootEpochSec_ = 0;
 

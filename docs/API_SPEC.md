@@ -82,6 +82,11 @@
         "status": "executed",
         "handledAtSec": 1730000126
       },
+      "localToggle": {
+        "status": "executed",
+        "from": "192.168.1.42",
+        "atSec": 1730000200
+      },
       "localSecret": "<64-char-hex-secret>"
     }
   }
@@ -92,13 +97,14 @@
 - `/accessControl` root and `/accessControl/devices` are non-readable by all clients. Global admins may **create** a mapping `/accessControl/devices/{deviceUid}: "<6 lowercase hex device ID>"` (device enrollment) or **delete** one (retiring a device), but never repoint an existing mapping. Nobody else can write there.
 - **Global Admins** (`accessControl/users/{uid} === true` or `role === "admin"`) can read all `/devices` (including `localSecret`), write any command to `/devices/{deviceId}/command`, manage all users in `/accessControl/users` (except self-deletion/self-demotion), and manage `/accessRequests`.
 - **Per-Device Members** (`accessControl/users/{uid}/role === "member"`) have a hierarchical access level per device under `devices/{deviceId}`:
-  - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
+  - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, `localToggle`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
   - `"ota_reboot"`: everything in `"toggle"`, plus read `localSecret` and write `action: "ota_update" | "reboot"`.
   - `"manage_users"`: everything in `"ota_reboot"`, plus write `action: "rotate_secret"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
 - **`/deviceDirectory`** is readable by any signed-in user on purpose: it lists device names so people can pick a door when requesting access. Rules only allow a `name` field there; nothing else about a device is exposed.
 - **Manager index consistency:** a manager can only lower or remove someone's `manage_users` grant in the same update that deletes the matching `/accessControl/managers/{uid}/{deviceId}` entry, so no stale entry keeps read access to the user list. Admin writes aren't constrained this way (admins can read everything anyway), but both clients clean up the index.
 - **Authenticated non-allowlisted users** can read their own `/accessControl/users/{uid}` and create/update/delete their own `/accessRequests/{uid}`.
-- Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, and `localSecret`.
+- Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, `localToggle`, and `localSecret`.
+- **`localToggle`** is the latest toggle received over the LAN API (`POST /api/v1/toggle`), written by the device after the pulse: `status` (`executed` or `cooldown`), the requester's IP in `from`, and `atSec`. A newer LAN toggle replaces it. The LAN API has no user identity (anyone holding the shared `localSecret`), so only the IP is recorded.
 
 ### LAN Secret Rotation (`rotate_secret`)
 - Admins and `manage_users` (on that device) can send `action: "rotate_secret"`. The device generates a new random 64-hex `localSecret`, saves it to flash, switches to it immediately (no grace period), acks `status: "secret_rotated"` (or `"error"` if the save failed), and uploads it to `/devices/{deviceId}/localSecret`, retrying every 30 s until the write succeeds.

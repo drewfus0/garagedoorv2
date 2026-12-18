@@ -236,6 +236,16 @@ bool LocalApi::consumeMetaChanged() {
     return changed;
 }
 
+bool LocalApi::consumeLocalToggle(String &from, bool &executed) {
+    if (!localTogglePending_) {
+        return false;
+    }
+    localTogglePending_ = false;
+    from = localToggleFrom_;
+    executed = localToggleExecuted_;
+    return true;
+}
+
 bool LocalApi::consumeCloudCredentialsChanged() {
     bool changed = cloudCredentialsChanged_;
     cloudCredentialsChanged_ = false;
@@ -383,6 +393,9 @@ void LocalApi::handleToggle() {
     String from = server_.client().remoteIP().toString();
     if (!relay_controller_trigger(relay_, nowMs)) {
         Serial.printf("[api] LAN toggle from %s rejected by cooldown\n", from.c_str());
+        localToggleFrom_ = from;
+        localToggleExecuted_ = false;
+        localTogglePending_ = true;
         JsonDocument doc;
         doc["error"] = "cooldown";
         doc["cooldownRemainingMs"] = relay_controller_cooldown_remaining_ms(relay_, nowMs);
@@ -393,6 +406,9 @@ void LocalApi::handleToggle() {
     }
 
     Serial.printf("[api] LAN toggle from %s\n", from.c_str());
+    localToggleFrom_ = from;
+    localToggleExecuted_ = true;
+    localTogglePending_ = true;
     JsonDocument doc;
     doc["status"] = "triggered";
     doc["pulseMs"] = relay_->pulse_ms;

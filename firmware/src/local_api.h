@@ -27,6 +27,8 @@ public:
     bool consumeDoorStateChanged();
     bool consumeMetaChanged();
     bool consumeCloudCredentialsChanged();
+    // Latest LAN toggle request (executed or refused by cooldown), for the Firebase localToggle feed.
+    bool consumeLocalToggle(String &from, bool &executed);
 
 private:
     uint32_t clientId();
@@ -61,6 +63,9 @@ private:
     bool doorStateChanged_ = false;
     bool metaChanged_ = false;
     bool cloudCredentialsChanged_ = false;
+    bool localTogglePending_ = false;
+    bool localToggleExecuted_ = false;
+    String localToggleFrom_;
 };
 
 #endif // GARAGEDOOR_LOCAL_API_H

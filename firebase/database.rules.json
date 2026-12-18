@@ -158,6 +158,15 @@
           "handledAtSec": { ".validate": "newData.isNumber()" },
           "$other": { ".validate": false }
         },
+        "localToggle": {
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
+          ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId && newData.exists()",
+          ".validate": "newData.hasChildren(['status', 'from', 'atSec'])",
+          "status": { ".validate": "newData.val() === 'executed' || newData.val() === 'cooldown'" },
+          "from": { ".validate": "newData.isString() && newData.val().length >= 7 && newData.val().length <= 45" },
+          "atSec": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        },
 
         "localSecret": {
           ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
