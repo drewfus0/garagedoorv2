@@ -44,17 +44,19 @@ val otaBaseUrl = providers.gradleProperty("otaBaseUrl")
 
 android {
     namespace = "com.garagedoor.v2"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.garagedoor.v2"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 14
-        versionName = "2.0.13"
+        targetSdk = 36
+        versionCode = 15
+        versionName = "2.0.14"
 
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"${updateManifestUrl.get()}\"")
         buildConfigField("String", "OTA_BASE_URL", "\"${otaBaseUrl.get()}\"")
+        // The in-app updater installs APKs from GitHub releases; the Play build leaves updates to Play.
+        buildConfigField("boolean", "SELF_UPDATE", "true")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -88,6 +90,13 @@ android {
         }
         debug {
             isMinifyEnabled = false
+        }
+        // Google Play build (bundlePlay): release minus the self-updater. Android Auto only lists
+        // Car App Library apps installed from Play, and Play doesn't allow apps to update themselves.
+        // src/play/AndroidManifest.xml drops REQUEST_INSTALL_PACKAGES.
+        create("play") {
+            initWith(getByName("release"))
+            buildConfigField("boolean", "SELF_UPDATE", "false")
         }
     }
 

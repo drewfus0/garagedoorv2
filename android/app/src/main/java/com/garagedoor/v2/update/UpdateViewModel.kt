@@ -28,7 +28,7 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
     private var downloadJob: Job? = null
 
     init {
-        viewModelScope.launch {
+        if (BuildConfig.SELF_UPDATE) viewModelScope.launch {
             val update = UpdateChecker(
                 manifestUrl = BuildConfig.UPDATE_MANIFEST_URL,
                 installedVersionCode = BuildConfig.VERSION_CODE,
