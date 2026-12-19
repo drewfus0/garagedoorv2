@@ -23,7 +23,7 @@ const char *encryptionToStr(wifi_auth_mode_t enc) {
 const char *COLLECTED_HEADERS[] = {"X-Nonce", "X-Signature", "X-User"};
 
 // Minimal local setup/control UI served from flash (const data stays in flash on the ESP32).
-// Uses sessionStorage for localSecret, textContent-only DOM updates, and
+// Uses sessionStorage for the setup secret, textContent-only DOM updates, and
 // HMAC-SHA256 challenge-response (Web Crypto with pure-JS fallback over HTTP LAN/AP).
 const char LOCAL_UI_HTML[] PROGMEM = R"rawliteral(<!doctype html>
 <html lang="en">
@@ -58,9 +58,10 @@ pre{overflow:auto;font-size:.82rem;background:#8882;padding:.5rem;border-radius:
   </div>
 </div>
 <div class="card">
-  <h3>Local Secret</h3>
-  <label>64-char Hex Secret (stored in sessionStorage only)
-    <input id="secret" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Paste device localSecret">
+  <h3>Setup Secret</h3>
+  <p class="hint" id="adoptedNote" hidden>This device is adopted: control it and change its WiFi from the app. The setup secret only works before adoption.</p>
+  <label>64-char hex setup secret (stored in sessionStorage only)
+    <input id="secret" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Filled in automatically on the setup network">
   </label>
   <div class="hint" id="secretHint"></div>
   <button id="btnSaveSecret" type="button">Use Secret</button>
@@ -113,13 +114,13 @@ async function hmacHex(secret,msg){
 }
 async function signedFetch(method,path,obj){
   const secret=sessionStorage.getItem("localSecret")||"";
-  if(!secret)throw new Error("Enter localSecret first");
+  if(!secret)throw new Error("Enter the setup secret first");
   const ch=await (await fetch("/api/v1/challenge")).json();
   const body=obj!==undefined?JSON.stringify(obj):"";
   const sig=await hmacHex(secret,method+"\n"+path+"\n"+ch.nonce+"\n"+body);
   const res=await fetch(path,{method,headers:{"Content-Type":"application/json","X-Nonce":ch.nonce,"X-Signature":sig},body:method==="GET"?undefined:body});
   const data=await res.json();
-  if(res.status===401)throw new Error("Unauthorized: the localSecret does not match this device");
+  if(res.status===401)throw new Error("Unauthorized: wrong setup secret, or the device is already adopted (use the app)");
   if(!res.ok)throw new Error(data.error||("HTTP "+res.status));
   return data;
 }
@@ -128,6 +129,7 @@ async function loadInfo(){
   $("title").textContent=info.name||"Garage Door";
   $("devId").textContent=info.deviceId+" (v"+info.firmwareVersion+")";
   $("mode").textContent=info.mode;
+  $("adoptedNote").hidden=!info.enrolled;
 }
 async function refreshAll(){
   await loadInfo();
@@ -172,7 +174,7 @@ $("btnAddWifi").onclick=()=>signedFetch("POST","/api/v1/wifi/networks",{ssid:$("
 $("btnScan").onclick=()=>signedFetch("GET","/api/v1/wifi/scan").then(r=>{$("scanOut").hidden=false;$("scanOut").textContent=JSON.stringify(r.networks,null,2);}).catch(e=>log(e.message));
 // On the setup network of an unenrolled device, the device offers its secret (403 otherwise).
 fetch("/api/v1/setup/secret").then(r=>r.ok?r.json():null).catch(()=>null).then(d=>{
-  if(d&&d.localSecret){$("secret").value=d.localSecret;sessionStorage.setItem("localSecret",d.localSecret);checkSecret();log("Setup mode: the device filled in its local secret");}
+  if(d&&d.localSecret){$("secret").value=d.localSecret;sessionStorage.setItem("localSecret",d.localSecret);checkSecret();log("Setup mode: the device filled in its setup secret");}
   return refreshAll();
 }).catch(e=>log(e.message));
 </script>
@@ -282,10 +284,8 @@ uint32_t LocalApi::clientId() {
 
 // Authenticates a signed request and checks the caller's level.
 // - With X-User: the per-user key for that uid (LAN API v2 message format, uid included).
-// - Without: the shared localSecret (v1 format). While unenrolled it is the setup credential and has
-//   full access; once enrolled it counts as ota_reboot, so WiFi and device settings need a
-//   manage_users (or admin) user key. That closes the old gap where any secret holder could
-//   repoint the device's Firebase login.
+// - Without: the setup secret (v1 format). It has full access while the device is unenrolled and is
+//   refused once enrolled: an enrolled device only accepts per-user keys.
 // Sends 401 (bad signature, unknown user) or 403 (level too low) itself and returns false.
 bool LocalApi::verifyHmac(const char *method, const char *path, const String &body, LanLevel minLevel) {
     String nonce = server_.header(F("X-Nonce"));
@@ -309,10 +309,12 @@ bool LocalApi::verifyHmac(const char *method, const char *path, const String &bo
             callerUid_ = uid;
         }
     } else {
-        const String &secret = store_->config().localSecret;
-        ok = hmac_auth_verify_request(&hmac_, clientId(), secret.c_str(), method, path, nonce.c_str(),
+        // Enrolled: still run the check with a key nothing can match, so the nonce is consumed.
+        const char *secret = isEnrolled() ? "-" : store_->config().localSecret.c_str();
+        ok = hmac_auth_verify_request(&hmac_, clientId(), secret, method, path, nonce.c_str(),
                                       body.c_str(), body.length(), sig.c_str(), millis());
-        level = isEnrolled() ? LAN_LEVEL_OTA_REBOOT : LAN_LEVEL_ADMIN;
+        ok = ok && !isEnrolled();
+        level = LAN_LEVEL_ADMIN;
     }
 
     if (!ok) {
@@ -365,9 +367,9 @@ bool LocalApi::clientOnSetupAp() {
     return WiFi.status() != WL_CONNECTED || WiFi.localIP() != ap;
 }
 
-// Trust on first use: an unenrolled device hands its LAN secret to clients that joined its own
-// WPA2 setup network (whose password is derived from the private FACTORY_AP_SALT). Once the device
-// has a Firebase login it never reveals the secret here again, and never over the home LAN.
+// Trust on first use: an unenrolled device hands its setup secret to clients that joined its own
+// WPA2 setup network (whose password is derived from the private FACTORY_AP_SALT). The secret only
+// works until the device is enrolled, and is never shown over the home LAN.
 void LocalApi::handleSetupSecret() {
     if (!clientOnSetupAp() || isEnrolled()) {
         sendError(403, "not_in_setup", "The secret is only shown to setup-network clients of an unenrolled device");
@@ -645,8 +647,11 @@ void LocalApi::handleDeviceUpdate() {
     credsChanged |= applyString("firebasePassword", cfg.firebase.password);
     if (credsChanged && !cfg.firebase.email.isEmpty() && !cfg.firebase.password.isEmpty()) {
         // A login handed over by the app's enrollment flow: the admin already created and mapped it.
+        // The setup secret that signed this request stops working now that the device is enrolled;
+        // replace it too, so a copy kept from setup is useless even after a later reset.
         cfg.firebase.registered = true;
         cfg.firebase.adopted = true;
+        cfg.localSecret = ConfigStore::newRandomKey();
     }
     if (!doc["sensorInverted"].isNull()) {
         cfg.sensorInverted = doc["sensorInverted"].as<bool>();

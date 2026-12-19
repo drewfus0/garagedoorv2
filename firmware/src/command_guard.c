@@ -17,9 +17,6 @@ CommandAction command_guard_parse_action(const char *action_str) {
     if (strcmp(action_str, "reboot") == 0) {
         return CMD_ACTION_REBOOT;
     }
-    if (strcmp(action_str, "rotate_secret") == 0) {
-        return CMD_ACTION_ROTATE_SECRET;
-    }
     if (strcmp(action_str, "lan_recheck") == 0) {
         return CMD_ACTION_LAN_RECHECK;
     }

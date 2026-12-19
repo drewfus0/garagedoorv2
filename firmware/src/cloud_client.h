@@ -34,7 +34,7 @@ public:
     void onMetaChanged();
     void onCredentialsChanged();
     // Queues the latest LAN toggle for /devices/<id>/localToggle (a newer one replaces a queued one).
-    // `uid` is the per-user LAN key's owner, or empty for the shared localSecret.
+    // `uid` is the per-user LAN key's owner, or empty for the setup secret (unenrolled device).
     void onLocalToggle(const String &from, const String &uid, bool executed);
 
     bool isConnected() const { return ready_ && !stopped_; }
@@ -45,8 +45,6 @@ public:
     bool consumeOtaRequested();
     bool consumeRebootRequested();
 
-    // Called from the Firebase result callback when the localSecret upload fails; schedules a retry.
-    void onSecretPublishFailed();
     // Called from the Firebase result callback with the outcome of a LAN key sync read.
     void onLanSyncResult(const String &tag, const String *payload);
     // Called from the Firebase result callback for each put/patch on the /devices/<id> stream.
@@ -62,7 +60,7 @@ private:
     void flushPendingWrites();
     void publishInitialNodes();
     void publishMeta();
-    void publishLocalSecret();
+    void removeLegacySecret();
     void publishState();
     void publishCommandAck(const String &cmdId, const char *status);
     void publishLocalToggle();
@@ -91,9 +89,6 @@ private:
     bool stopped_ = false;
     bool stateDirty_ = false;
     bool metaDirty_ = false;
-    // localSecret must reach RTDB after a rotation, or remaining users keep a stale secret.
-    bool secretDirty_ = false;
-    uint32_t secretRetryAtMs_ = 0;
     bool wasStaConnected_ = false;
     String lastPublishedIp_;
     bool ackPending_ = false;

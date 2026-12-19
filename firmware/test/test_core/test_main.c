@@ -301,22 +301,22 @@ static void test_hmac_per_client_cap_reuses_oldest(void) {
 
 // ---------- CommandGuard & OTA SemVer Tests ----------
 
-static void test_command_guard_parses_rotate_secret(void) {
+static void test_command_guard_parses_lan_recheck_and_refuses_rotate_secret(void) {
     const uint64_t now_ms = 1760000000000ULL;
     CommandAction action = CMD_ACTION_NONE;
 
-    TEST_ASSERT_EQUAL_INT(CMD_ACTION_ROTATE_SECRET, command_guard_parse_action("rotate_secret"));
-    TEST_ASSERT_EQUAL_INT(CMD_ACTION_NONE, command_guard_parse_action("rotate"));
+    // rotate_secret went away with the shared LAN secret; it is now just an unknown action.
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_NONE, command_guard_parse_action("rotate_secret"));
     TEST_ASSERT_EQUAL_INT(
-        CMD_DECISION_ACCEPT,
+        CMD_DECISION_REJECT_INVALID,
         command_guard_evaluate("cmd-previous-0001", "cmd-rotate-00001", "rotate_secret",
                                now_ms - 1000ULL, now_ms, COMMAND_MAX_AGE_MS, &action));
-    TEST_ASSERT_EQUAL_INT(CMD_ACTION_ROTATE_SECRET, action);
+    TEST_ASSERT_EQUAL_INT(CMD_ACTION_NONE, action);
 
     TEST_ASSERT_EQUAL_INT(CMD_ACTION_LAN_RECHECK, command_guard_parse_action("lan_recheck"));
     TEST_ASSERT_EQUAL_INT(
         CMD_DECISION_ACCEPT,
-        command_guard_evaluate("cmd-rotate-00001", "cmd-recheck-0001", "lan_recheck",
+        command_guard_evaluate("cmd-previous-0001", "cmd-recheck-0001", "lan_recheck",
                                now_ms - 1000ULL, now_ms, COMMAND_MAX_AGE_MS, &action));
     TEST_ASSERT_EQUAL_INT(CMD_ACTION_LAN_RECHECK, action);
 }
@@ -656,7 +656,7 @@ int main(void) {
     RUN_TEST(test_hmac_nonce_bound_to_requesting_client);
     RUN_TEST(test_hmac_per_client_cap_reuses_oldest);
     RUN_TEST(test_command_guard_accepts_fresh_and_rejects_replay_and_stale);
-    RUN_TEST(test_command_guard_parses_rotate_secret);
+    RUN_TEST(test_command_guard_parses_lan_recheck_and_refuses_rotate_secret);
     RUN_TEST(test_ota_semver_and_manifest_validation);
     RUN_TEST(test_hmac_user_signature_format_vectors);
     RUN_TEST(test_hmac_user_signature_cannot_be_replayed_as_another_uid);

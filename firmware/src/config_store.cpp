@@ -430,16 +430,6 @@ String ConfigStore::newLocalSecret() {
     return String(hex);
 }
 
-bool ConfigStore::rotateLocalSecret() {
-    String previous = config_.localSecret;
-    config_.localSecret = newLocalSecret();
-    if (!save()) {
-        config_.localSecret = previous;
-        return false;
-    }
-    return true;
-}
-
 bool ConfigStore::isEnrolled() const {
     const FirebaseConfig &fb = config_.firebase;
     return fb.adopted && !fb.apiKey.isEmpty() && !fb.databaseUrl.isEmpty() && !fb.email.isEmpty() &&
@@ -465,6 +455,7 @@ bool ConfigStore::markAdopted(const String &name) {
     DeviceConfig before = config_;
     config_.firebase.registered = true;
     config_.firebase.adopted = true;
+    config_.localSecret = newLocalSecret();
     if (name.length() > 0 && name.length() <= 64) {
         config_.name = name;
     }

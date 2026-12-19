@@ -167,7 +167,7 @@ void setup() {
     Serial.printf("[boot] AP SSID=GarageDoor-%s AP Password=%s\n",
                   cfg.deviceId.c_str(),
                   cfg.apPassword.c_str());
-    Serial.printf("[boot] localSecret=%s\n", cfg.localSecret.c_str());
+    Serial.printf("[boot] setupSecret=%s\n", cfg.localSecret.c_str());
 #else
     Serial.printf("[boot] AP SSID=GarageDoor-%s (secrets redacted; build with -DBENCH_PRINT_SECRETS to print)\n",
                   cfg.deviceId.c_str());

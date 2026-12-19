@@ -17,7 +17,6 @@ namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L; // Nov 2023
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t REBOOT_DELAY_MS = 1500U;
-constexpr uint32_t SECRET_RETRY_BACKOFF_MS = 30000U;
 // Key requests arrive on the device stream; this is only the safety net behind lan_recheck commands
 // and the re-check that runs whenever the stream (re)connects.
 constexpr uint32_t LAN_RECHECK_INTERVAL_MS = 60UL * 60UL * 1000UL;  // every stored key vs Firebase
@@ -80,9 +79,6 @@ static void onFirebaseResult(AsyncResult &aResult) {
                       aResult.uid().c_str(),
                       aResult.error().message().c_str(),
                       aResult.error().code());
-        if (gActiveCloudClient != nullptr && aResult.uid() == "setSecret") {
-            gActiveCloudClient->onSecretPublishFailed();
-        }
         if (gActiveCloudClient != nullptr && aResult.uid().startsWith("lanGet")) {
             gActiveCloudClient->onLanSyncResult(aResult.uid(), nullptr);
         }
@@ -209,12 +205,6 @@ void CloudClient::onDoorStateChanged() {
 
 void CloudClient::onMetaChanged() {
     metaDirty_ = true;
-}
-
-void CloudClient::onSecretPublishFailed() {
-    secretDirty_ = true;
-    secretRetryAtMs_ = millis() + SECRET_RETRY_BACKOFF_MS;
-    Serial.println(F("[cloud] localSecret upload failed; retrying in 30 s"));
 }
 
 void CloudClient::onLocalToggle(const String &from, const String &uid, bool executed) {
@@ -382,7 +372,7 @@ void CloudClient::publishInitialNodes() {
         bootEpochSec_ = currentEpochSec();
     }
     publishMeta();
-    publishLocalSecret();
+    removeLegacySecret();
     publishState();
     initialPublished_ = true;
     stateDirty_ = false;
@@ -411,13 +401,15 @@ void CloudClient::publishMeta() {
     lastPublishedIp_ = currentIp;
 }
 
-void CloudClient::publishLocalSecret() {
+// Firmware before 2.1.0-alpha.18 published the shared LAN secret to RTDB. It is now only a setup
+// credential that works while unenrolled, so a copy left in RTDB is deleted once per connection.
+// No retry: a failed delete (offline, older rules) just tries again at the next connection.
+void CloudClient::removeLegacySecret() {
     if (impl_ == nullptr || !ready_) {
         return;
     }
-    const DeviceConfig &cfg = store_->config();
-    String path = "/devices/" + cfg.deviceId + "/localSecret";
-    impl_->db.set<String>(impl_->restClient, path.c_str(), cfg.localSecret, onFirebaseResult, "setSecret");
+    String path = "/devices/" + store_->config().deviceId + "/localSecret";
+    impl_->db.remove(impl_->restClient, path.c_str(), onFirebaseResult, "delSecret");
 }
 
 void CloudClient::publishState() {
@@ -492,11 +484,6 @@ void CloudClient::flushPendingWrites() {
         publishMeta();
     }
 
-    if (secretDirty_ && (int32_t)(millis() - secretRetryAtMs_) >= 0) {
-        secretDirty_ = false;
-        publishLocalSecret();
-    }
-
     if (stateDirty_) {
         stateDirty_ = false;
         lastHeartbeatMs_ = millis();
@@ -566,18 +553,6 @@ void CloudClient::handleCommandJson(const String &payload) {
         Serial.printf("[cloud] Scheduled OTA update command id=%s\n", cmdId.c_str());
         publishCommandAck(cmdId, "ota_scheduled");
         otaRequested_ = true;
-    } else if (action == CMD_ACTION_ROTATE_SECRET) {
-        if (store_->rotateLocalSecret()) {
-            // The local API reads the secret from the config on every request, so the old secret
-            // stops working immediately. No grace period: a revoked user must not keep access.
-            Serial.printf("[cloud] Rotated localSecret per command id=%s\n", cmdId.c_str());
-            secretDirty_ = true;
-            secretRetryAtMs_ = millis();
-            publishCommandAck(cmdId, "secret_rotated");
-        } else {
-            Serial.printf("[cloud] Failed to persist rotated localSecret (command id=%s)\n", cmdId.c_str());
-            publishCommandAck(cmdId, "error");
-        }
     } else if (action == CMD_ACTION_LAN_RECHECK) {
         Serial.printf("[cloud] LAN key re-check requested (command id=%s)\n", cmdId.c_str());
         lanRecheckRequested_ = true;
@@ -615,8 +590,6 @@ void CloudClient::loop() {
                 metaDirty_ = true;
             }
             stateDirty_ = true;
-            secretDirty_ = true;  // cheap insurance that RTDB holds the current localSecret
-            secretRetryAtMs_ = millis();
             Serial.printf("[cloud] WiFi STA reconnected (ip=%s); refreshing cloud state and SSE stream\n",
                           wifi_->currentIp().c_str());
         }
@@ -699,11 +672,10 @@ void CloudClient::loop() {
         startCommandStream();
     }
 
-    // Flush queued acks/state/meta/secret as soon as the previous batch of writes has finished.
+    // Flush queued acks/state/meta as soon as the previous batch of writes has finished.
     // Acks are sent right away (no debounce needed now that writes don't interrupt the stream);
     // a newer ack replaces one that is still queued, so rapid taps report the latest outcome.
-    bool secretReadyToFlush = secretDirty_ && (int32_t)(nowMs - secretRetryAtMs_) >= 0;
-    if ((ackPending_ || localTogglePending_ || stateDirty_ || metaDirty_ || secretReadyToFlush) &&
+    if ((ackPending_ || localTogglePending_ || stateDirty_ || metaDirty_) &&
         impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
     }

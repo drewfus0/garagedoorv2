@@ -32,7 +32,10 @@ struct DeviceConfig {
     String deviceId;
     String name;
     bool sensorInverted = false;
-    String localSecret;          // 64-char lowercase hex (32 random bytes)
+    // Setup secret: 64-char lowercase hex (32 random bytes). Shown to setup-network clients and
+    // accepted on the LAN only while the device is unenrolled; replaced when it is enrolled.
+    // (Stored as "localSecret", its name from when it was the shared LAN secret.)
+    String localSecret;
     String apPassword;           // Derived per-device WPA2 password
     String lastHandledCommandId; // Persisted for anti-replay across reboots
     WifiNetworkEntry wifiNetworks[MAX_WIFI_NETWORKS];
@@ -47,11 +50,8 @@ public:
     bool save();
     // Lightweight persistence for lastHandledCommandId without re-serializing /config.json.
     bool saveLastHandledCommandId(const String &cmdId);
-    // Generates a new random localSecret and persists it. On save failure the previous secret is
-    // restored in memory so the device never runs with a secret that is not on flash.
-    bool rotateLocalSecret();
-    // Factory reset from the touch pad. keepWifi = true forgets the Firebase login and the LAN secret
-    // (a new one is generated) but keeps WiFi networks, name and sensor polarity, so the device stays
+    // Factory reset from the touch pad. keepWifi = true forgets the Firebase login and LAN keys
+    // (a new setup secret is generated) but keeps WiFi networks, name and sensor polarity, so the device stays
     // on the home network, unenrolled, with its setup network up. keepWifi = false deletes every
     // config file; the next boot starts from defaults. Either way the caller reboots right after.
     // Note: on boot, empty values are refilled from the BOOTSTRAP_* values in secrets.h (bench builds).
@@ -61,6 +61,7 @@ public:
     // Self-registration steps; each saves before returning true (and rolls back otherwise).
     bool startSelfRegistration(const String &email, const String &password);
     bool markRegistered();
+    // Also replaces the setup secret, so the copy handed out during setup is dead even after a reset.
     bool markAdopted(const String &name);
     // Drops a self-registered login that was never adopted (e.g. sign-up failed for good).
     bool abandonSelfRegistration();
@@ -70,7 +71,7 @@ public:
     const LanKeyTable &lanKeys() const { return lanKeys_; }
     bool putLanKey(const char *uid, LanLevel level, const char *key);
     bool removeLanKey(const char *uid);
-    // A new random 64-hex key (also used for localSecret).
+    // A new random 64-hex key (also used for the setup secret).
     static String newRandomKey();
 
     DeviceConfig &config() { return config_; }
