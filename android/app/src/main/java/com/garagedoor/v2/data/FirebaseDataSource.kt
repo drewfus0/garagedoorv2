@@ -268,7 +268,6 @@ class FirebaseDataSource(
                                 lastCommandId = command.child("id").getValue(String::class.java),
                                 lastCommandBy = command.child("requestedBy").getValue(String::class.java),
                                 localToggle = parseLocalToggle(child.child("localToggle")),
-                                localSecret = child.child("localSecret").getValue(String::class.java),
                                 lanUserKey = myUid?.let { encodeLanKey(it, child.child("lanKeys").child(it)) },
                                 accessLevel = DeviceAccessLevel.MANAGE_USERS
                             )
@@ -384,14 +383,6 @@ class FirebaseDataSource(
                     }
                     keyRef.addValueEventListener(keyListener)
                     attached.add(keyRef to keyListener)
-                }
-
-                if (level.canOtaReboot) {
-                    listenSubnode(baseRef.child("localSecret")) { sec ->
-                        updateSnapshot(deviceId, level) { cur ->
-                            cur.copy(localSecret = sec.getValue(String::class.java))
-                        }
-                    }
                 }
             }
 

@@ -66,4 +66,13 @@ class DeviceAccountCreator(private val context: Context) {
             replaced
         }
     }
+
+    /** When the device last published `/devices/{id}/state`, or null if it never has (admin read). */
+    suspend fun stateUpdatedAtSec(deviceId: String): Long? {
+        val db = FirebaseDatabase.getInstance()
+        return withTimeout(15_000) {
+            db.getReference("devices").child(deviceId).child("state").child("updatedAtSec").get().await()
+                .getValue(Long::class.java)
+        }
+    }
 }

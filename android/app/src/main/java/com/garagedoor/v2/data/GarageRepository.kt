@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.update
 
 interface LocalSecretStore {
     fun getSecret(deviceId: String): String?
-    /** Saves a secret the user typed in. Clears any cloud-synced mark for the device. */
+    /** Saves a secret without the cloud-synced mark (only legacy entries have it; see [GarageRepository]). */
     fun saveSecret(deviceId: String, secret: String)
     /** Saves a secret received from RTDB and marks it cloud-synced (removed when access is lost). */
     fun saveCloudSecret(deviceId: String, secret: String)
@@ -47,8 +47,11 @@ class InMemorySecretStore : LocalSecretStore {
     }
 }
 
-/** Secret-store id of this user's own LAN key for a device (kept apart from the shared secret). */
+/** Secret-store id of this user's own LAN key for a device. */
 fun userKeyStoreId(deviceId: String): String = "$deviceId#user"
+
+/** Store entries from before per-user keys: shared secrets saved under the bare device id. */
+private fun isLegacySharedSecretId(storeId: String): Boolean = !storeId.endsWith("#user")
 
 /**
  * Hybrid LAN-first, Cloud-fallback repository.
@@ -68,11 +71,10 @@ class GarageRepository(
         val fetchedAtEpochSec: Long
     )
 
-    private val manualSecretsFlow = MutableStateFlow(secretStore.allSecrets())
     private val lanStatusCache = MutableStateFlow<Map<String, CachedLanStatus>>(emptyMap())
 
     fun observeMergedDevices(cloudFlow: Flow<CloudSyncState>): Flow<Pair<CloudSyncState, List<GarageDevice>>> =
-        combine(cloudFlow, discoveredLanFlow, manualSecretsFlow, lanStatusCache) { cloudState, lanMap, manualSecrets, lanStatuses ->
+        combine(cloudFlow, discoveredLanFlow, lanStatusCache) { cloudState, lanMap, lanStatuses ->
             val cloudList = (cloudState as? CloudSyncState.Connected)?.devices ?: emptyList()
             val cloudById = cloudList.associateBy { it.id }
 
@@ -92,16 +94,6 @@ class GarageRepository(
                 }
             }
 
-            // Cache any Firebase-synced localSecret locally so LAN control works even if internet drops later.
-            for (cloudDev in cloudList) {
-                val secret = cloudDev.localSecret
-                if (!secret.isNullOrBlank() &&
-                    (secretStore.getSecret(cloudDev.id) != secret || cloudDev.id !in secretStore.cloudSyncedIds())
-                ) {
-                    secretStore.saveCloudSecret(cloudDev.id, secret)
-                }
-            }
-
             val allIds = (cloudById.keys + lanMap.keys).sorted()
             val merged = allIds.map { id ->
                 val cloud = cloudById[id]
@@ -111,9 +103,6 @@ class GarageRepository(
                 val cloudUpdatedAt = cloud?.updatedAtSec
                 val useLanStatus = activeLanStatus != null &&
                     (cloudUpdatedAt == null || activeLanStatus.fetchedAtEpochSec > cloudUpdatedAt)
-                val resolvedSecret = cloud?.localSecret?.takeIf { it.isNotBlank() }
-                    ?: manualSecrets[id]?.takeIf { it.isNotBlank() }
-                    ?: secretStore.getSecret(id)
 
                 GarageDevice(
                     id = id,
@@ -132,7 +121,6 @@ class GarageRepository(
                         ?: cloud?.ssid?.takeIf { it.isNotBlank() },
                     updatedAtSec = if (useLanStatus) activeLanStatus?.fetchedAtEpochSec else cloudUpdatedAt,
                     lastAckStatus = cloud?.lastAckStatus,
-                    localSecret = resolvedSecret,
                     lanUserKey = cloud?.lanUserKey?.takeIf { it.isNotBlank() }
                         ?: secretStore.getSecret(userKeyStoreId(id)),
                     sensorInverted = cachedLan?.dto?.sensorInverted ?: false,
@@ -148,59 +136,34 @@ class GarageRepository(
             cloudState to merged
         }
 
-    /**
-     * Deletes cloud-synced secrets for devices the user can no longer read the secret of, so a
-     * revoked user keeps no working LAN credential. Manually entered secrets are left alone.
-     */
-    fun pruneCloudSecrets(keepDeviceIds: Set<String>) {
-        pruneCloudSecretsInternal(keepDeviceIds)
+    init {
+        // The shared LAN secret is gone (enrolled devices refuse it), so copies cached by older app
+        // versions, from Firebase, typed in, or saved during enrollment, are useless: delete them.
+        secretStore.allSecrets().keys.filter(::isLegacySharedSecretId).forEach { secretStore.removeSecret(it) }
     }
 
     /**
-     * Like [pruneCloudSecrets], but also keeps this user's own LAN keys for [userKeyDeviceIds]
-     * (every device the user can still see) and drops the rest.
+     * Keeps this user's cached LAN keys only for [userKeyDeviceIds] (every device the user can still
+     * see) and drops the rest, so a revoked user keeps no working LAN credential.
      */
-    fun pruneCloudSecrets(keepDeviceIds: Set<String>, userKeyDeviceIds: Set<String>) {
-        pruneCloudSecretsInternal(keepDeviceIds + userKeyDeviceIds.map { userKeyStoreId(it) })
-    }
-
-    private fun pruneCloudSecretsInternal(keepDeviceIds: Set<String>) {
-        val removed = secretStore.cloudSyncedIds() - keepDeviceIds
+    fun pruneUserKeys(userKeyDeviceIds: Set<String>) {
+        val keep = userKeyDeviceIds.map { userKeyStoreId(it) }.toSet()
+        val removed = secretStore.allSecrets().keys - keep
         if (removed.isEmpty()) return
         removed.forEach { secretStore.removeSecret(it) }
-        manualSecretsFlow.update { it - removed }
-        lanStatusCache.update { it - removed }
     }
 
     /** Deletes every stored secret (sign-out). */
     fun clearAllSecrets() {
         secretStore.clearAll()
-        manualSecretsFlow.value = emptyMap()
         lanStatusCache.value = emptyMap()
-    }
-
-    fun saveManualSecret(deviceId: String, secret: String) {
-        val trimmed = secret.trim()
-        secretStore.saveSecret(deviceId, trimmed)
-        manualSecretsFlow.update { it + (deviceId to trimmed) }
-    }
-
-    /**
-     * Drops a secret saved by hand or during enrollment, e.g. after that secret was rotated. A copy
-     * synced from Firebase stays; it is replaced by the new value through the cloud listener.
-     */
-    fun forgetManualSecret(deviceId: String) {
-        if (deviceId !in secretStore.cloudSyncedIds()) {
-            secretStore.removeSecret(deviceId)
-        }
-        manualSecretsFlow.update { it - deviceId }
     }
 
     suspend fun refreshLanStatus(device: GarageDevice): LocalCallResult<LocalStatusDto> {
         val endpoint = device.lanEndpoint
             ?: return LocalCallResult.Error("Device not discovered on LAN")
         val secret = device.lanCredential
-            ?: return LocalCallResult.Unauthorized("Missing localSecret")
+            ?: return LocalCallResult.Unauthorized("No LAN key from this device yet")
         val result = localApi.getStatus(endpoint, secret)
         if (result is LocalCallResult.Success) {
             lanStatusCache.update {
@@ -240,7 +203,7 @@ class GarageRepository(
                         }
                         return ToggleOutcome.Error(msg)
                     }
-                    // Fall through to Firebase RTDB fallback when LAN is unreachable or secret rotated.
+                    // Fall through to Firebase RTDB fallback when LAN is unreachable or the key was revoked.
                 }
             }
         }

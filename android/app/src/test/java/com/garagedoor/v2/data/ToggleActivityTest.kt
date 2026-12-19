@@ -27,7 +27,6 @@ class ToggleActivityTest {
         rssi = null,
         updatedAtSec = null,
         lastAckStatus = ackStatus,
-        localSecret = null,
         lastAckAtSec = ackAtSec,
         lastAckId = ackId,
         lastCommandId = commandId,

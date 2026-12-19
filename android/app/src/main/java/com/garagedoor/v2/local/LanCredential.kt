@@ -1,10 +1,10 @@
 package com.garagedoor.v2.local
 
 /**
- * What the app signs LAN requests with. Either the device's shared `localSecret` (64 hex, LAN API v1
- * message format) or a per-user key issued by the device (LAN API v2: the uid travels in `X-User`
+ * What the app signs LAN requests with. Either the setup secret an unenrolled device hands out
+ * on its setup network (64 hex, LAN API v1 message format; enrollment only) or a per-user key issued by the device (LAN API v2: the uid travels in `X-User`
  * and is part of the signed message). A user key is carried through the existing `secret: String`
- * parameters encoded as `u:<uid>:<key>`; a shared secret never contains ':' so the two can't mix.
+ * parameters encoded as `u:<uid>:<key>`; a setup secret never contains ':' so the two can't mix.
  */
 data class LanCredential(val key: String, val uid: String?) {
     val isUserKey: Boolean get() = uid != null

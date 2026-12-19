@@ -1,29 +1,10 @@
 package com.garagedoor.v2.data
 
 /**
- * Decides which devices need a new localSecret after a user's access changes.
- * Mirrors `secretHolderDeviceIds` / `devicesNeedingSecretRotation` in web/src/users.ts and the
- * `localSecret` read rule in firebase/database.rules.json.
+ * Works out what an access change means for per-user LAN keys.
+ * Mirrors `lanRank` / `devicesNeedingLanRecheck` in web/src/users.ts.
  */
-object SecretRotation {
-
-    /** Devices whose localSecret this user can read: every device for admins, else ota_reboot+ grants. */
-    fun secretHolderDeviceIds(user: UserAccessRecord?, allDeviceIds: Collection<String>): Set<String> {
-        if (user == null) return emptySet()
-        if (user.isAdmin) return allDeviceIds.toSet()
-        return user.devices.filterValues { it.canOtaReboot }.keys
-    }
-
-    /** Devices the user could read the secret of before the change but not after it, sorted. */
-    fun devicesNeedingRotation(
-        before: UserAccessRecord?,
-        after: UserAccessRecord?,
-        allDeviceIds: Collection<String>
-    ): List<String> {
-        val had = secretHolderDeviceIds(before, allDeviceIds)
-        val has = secretHolderDeviceIds(after, allDeviceIds)
-        return (had - has).sorted()
-    }
+object AccessChange {
 
     /** The user's effective level on one device for LAN keys: admins rank above every grant. */
     fun lanRank(user: UserAccessRecord?, deviceId: String): Int = when {

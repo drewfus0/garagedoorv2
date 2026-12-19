@@ -99,6 +99,8 @@ private class FakeCloudApi(
 
 class GarageRepositoryTest {
 
+    private val memberKey = com.garagedoor.v2.local.LanCredential.encodeUserKey("member-1", "a".repeat(64))
+
     private val testDevice = GarageDevice(
         id = "8f55fa",
         name = "Main Garage",
@@ -109,7 +111,7 @@ class GarageRepositoryTest {
         rssi = -68,
         updatedAtSec = 1796945000,
         lastAckStatus = "executed",
-        localSecret = "a".repeat(64)
+        lanUserKey = memberKey
     )
 
     @Test
@@ -160,43 +162,15 @@ class GarageRepositoryTest {
     }
 
     @Test
-    fun pruneRemovesOnlyCloudSyncedSecretsOutsideKeepSet() {
-        val store = InMemorySecretStore()
-        store.saveCloudSecret("kept", "k".repeat(64))
-        store.saveCloudSecret("revoked", "r".repeat(64))
-        store.saveSecret("manual", "m".repeat(64))
-        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
-
-        repo.pruneCloudSecrets(setOf("kept"))
-
-        assertEquals(setOf("kept", "manual"), store.allSecrets().keys)
-        assertEquals(setOf("kept"), store.cloudSyncedIds())
-    }
-
-    @Test
-    fun manualEntryClearsCloudMarkSoItSurvivesPruning() {
-        val store = InMemorySecretStore()
-        store.saveCloudSecret("dev", "c".repeat(64))
-        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
-
-        repo.saveManualSecret("dev", "m".repeat(64))
-        repo.pruneCloudSecrets(emptySet())
-
-        assertEquals("m".repeat(64), store.getSecret("dev"))
-    }
-
-    @Test
-    fun forgetManualSecretDropsTheSetupCopyButKeepsACloudSyncedOne() {
+    fun legacySharedSecretsAreDeletedAtStartupButUserKeysStay() {
         val store = InMemorySecretStore()
         store.saveCloudSecret("synced", "c".repeat(64))
-        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
-        repo.saveManualSecret("enrolled", "m".repeat(64))
+        store.saveSecret("manual", "m".repeat(64))
+        store.saveCloudSecret(userKeyStoreId("synced"), memberKey)
 
-        repo.forgetManualSecret("enrolled")
-        repo.forgetManualSecret("synced")
+        GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
 
-        assertEquals(setOf("synced"), store.allSecrets().keys)
-        assertEquals("c".repeat(64), store.getSecret("synced"))
+        assertEquals(setOf(userKeyStoreId("synced")), store.allSecrets().keys)
     }
 
     @Test
@@ -216,7 +190,7 @@ class GarageRepositoryTest {
         val local = FakeLocalApi()
         val repo = GarageRepository(local, FakeCloudApi(), lanFlow, store)
 
-        // A toggle-level member: no shared secret, but the device issued them a key.
+        // A toggle-level member the device issued a key to.
         val withKey = CloudDeviceSnapshot(
             id = "8f55fa", accessLevel = DeviceAccessLevel.TOGGLE, lanUserKey = userKey
         )
@@ -244,10 +218,9 @@ class GarageRepositoryTest {
         val store = InMemorySecretStore()
         store.saveCloudSecret(userKeyStoreId("kept"), "u:me:" + "k".repeat(64))
         store.saveCloudSecret(userKeyStoreId("gone"), "u:me:" + "g".repeat(64))
-        store.saveCloudSecret("gone", "s".repeat(64))
         val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
 
-        repo.pruneCloudSecrets(emptySet(), setOf("kept"))
+        repo.pruneUserKeys(setOf("kept"))
 
         assertEquals(setOf(userKeyStoreId("kept")), store.allSecrets().keys)
     }
@@ -255,8 +228,8 @@ class GarageRepositoryTest {
     @Test
     fun clearAllSecretsWipesEverything() {
         val store = InMemorySecretStore()
-        store.saveCloudSecret("a", "a".repeat(64))
-        store.saveSecret("b", "b".repeat(64))
+        store.saveCloudSecret(userKeyStoreId("a"), memberKey)
+        store.saveSecret(userKeyStoreId("b"), memberKey)
         val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), MutableStateFlow(emptyMap()), store)
 
         repo.clearAllSecrets()
@@ -278,7 +251,7 @@ class GarageRepositoryTest {
     }
 
     @Test
-    fun mergesCloudAndLanDevicesAndCachesSecret() = runTest {
+    fun mergesCloudAndLanDevicesAndCachesUserKey() = runTest {
         val secretStore = InMemorySecretStore()
         val lanFlow = MutableStateFlow(
             mapOf(
@@ -297,7 +270,7 @@ class GarageRepositoryTest {
                         id = "8f55fa",
                         name = "Main Garage",
                         doorState = DoorState.CLOSED,
-                        localSecret = "b".repeat(64)
+                        lanUserKey = memberKey
                     )
                 )
             )
@@ -308,7 +281,7 @@ class GarageRepositoryTest {
         assertEquals(1, devices.size)
         assertTrue(devices[0].canUseLan)
         assertEquals("Main Garage", devices[0].name)
-        assertEquals("b".repeat(64), secretStore.getSecret("8f55fa"))
+        assertEquals(memberKey, secretStore.getSecret(userKeyStoreId("8f55fa")))
     }
 
     @Test
@@ -334,7 +307,7 @@ class GarageRepositoryTest {
                         name = "Main Garage",
                         doorState = DoorState.CLOSED,
                         updatedAtSec = 900L,
-                        localSecret = "a".repeat(64)
+                        lanUserKey = memberKey
                     )
                 )
             )
@@ -352,7 +325,7 @@ class GarageRepositoryTest {
                     updatedAtSec = 1005L,
                     rssi = -70,
                     ssid = "CloudWifi",
-                    localSecret = "a".repeat(64)
+                    lanUserKey = memberKey
                 )
             )
         )
@@ -387,7 +360,7 @@ class GarageRepositoryTest {
                         name = "Main Garage",
                         doorState = DoorState.OPEN,
                         updatedAtSec = 900L,
-                        localSecret = "a".repeat(64)
+                        lanUserKey = memberKey
                     )
                 )
             )
@@ -424,7 +397,7 @@ class GarageRepositoryTest {
                         name = "Main Garage",
                         doorState = DoorState.CLOSED,
                         updatedAtSec = 900L,
-                        localSecret = "a".repeat(64)
+                        lanUserKey = memberKey
                     )
                 )
             )

@@ -106,10 +106,10 @@ fun DashboardScreen(
                     if (update != null) "Update" else "Check & Update"
                 )
             }
-            DeviceAction.ROTATE_SECRET -> Triple(
-                "Rotate LAN secret for ${device.name}?",
-                "The controller generates a new local secret and the old one stops working immediately. Apps of users who still have access pick up the new one automatically.",
-                "Rotate Secret"
+            DeviceAction.LAN_RECHECK -> Triple(
+                "Re-check LAN keys on ${device.name}?",
+                "The controller checks every user's LAN key against their current access now, revoking or downgrading any that changed.",
+                "Re-check"
             )
             else -> Triple(
                 "Reboot ${device.name}?",
@@ -344,7 +344,7 @@ fun DashboardScreen(
                         onToggle = { onToggle(device) },
                         onRequestOta = { pendingConfirm = device to DeviceAction.OTA_UPDATE },
                         onRequestReboot = { pendingConfirm = device to DeviceAction.REBOOT },
-                        onRequestRotateSecret = { pendingConfirm = device to DeviceAction.ROTATE_SECRET },
+                        onRequestLanRecheck = { pendingConfirm = device to DeviceAction.LAN_RECHECK },
                         onOpenConfig = { onOpenConfig(device.id) }
                     )
                 }
@@ -365,7 +365,7 @@ private fun DeviceCard(
     onToggle: () -> Unit,
     onRequestOta: () -> Unit,
     onRequestReboot: () -> Unit,
-    onRequestRotateSecret: () -> Unit,
+    onRequestLanRecheck: () -> Unit,
     onOpenConfig: () -> Unit
 ) {
     val canToggle = offlineLanMode || device.accessLevel.canToggle
@@ -510,10 +510,10 @@ private fun DeviceCard(
             if (allowCloudActions && device.accessLevel.canManageUsers) {
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = onRequestRotateSecret,
+                    onClick = onRequestLanRecheck,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Rotate LAN Secret")
+                    Text("Re-check LAN Keys")
                 }
             }
         }

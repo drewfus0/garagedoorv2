@@ -71,7 +71,6 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 statusMessage = state.statusMessage,
                 onDismissStatus = vm::clearStatusMessage,
                 onBack = vm::closeDeviceConfig,
-                onSaveManualSecret = { vm.saveManualSecret(selectedDevice.id, it) },
                 onRefresh = { vm.refreshDeviceConfig(selectedDevice.id) },
                 onScanWifi = { vm.scanWifi(selectedDevice) },
                 onSaveWifi = { ssid, pass, enabled -> vm.saveWifiNetwork(selectedDevice, ssid, pass, enabled) },

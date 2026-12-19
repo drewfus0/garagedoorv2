@@ -6,7 +6,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.util.Log
 import com.garagedoor.v2.GarageApp
-import com.garagedoor.v2.data.DeviceAction
 import com.garagedoor.v2.local.CloudConfigRequestDto
 import com.garagedoor.v2.local.LanEndpoint
 import com.garagedoor.v2.local.LocalApiClient
@@ -54,8 +53,10 @@ data class AddDeviceUiState(
 
 /**
  * Admin-only "Add device" flow:
- * setup network -> read LAN secret -> device joins home WiFi -> find it on the LAN ->
+ * setup network -> read setup secret -> device joins home WiFi -> find it on the LAN ->
  * create its Firebase account -> map account to device ID -> send the login to the device -> wait for cloud.
+ * The setup secret stops working the moment the device has its login, so the wait goes through
+ * Firebase; LAN access afterwards uses the per-user key the app requests like for any device.
  *
  * Every step is safe to retry: nothing here toggles the relay, and work already done (account, mapping)
  * is remembered and skipped on retry.
@@ -74,6 +75,9 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
     private var credentials: DeviceAccountCredentials? = null
     private var accountUid: String? = null
     private var mapped = false
+    /** `state/updatedAtSec` before the login was sent (null: never published); newer means connected. */
+    private var cloudBaseline: Long? = null
+    private var cloudBaselineRead = false
     private var job: Job? = null
 
     private companion object {
@@ -105,12 +109,12 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun <T> LocalCallResult<T>.orThrow(what: String): T = when (this) {
         is LocalCallResult.Success -> value
-        is LocalCallResult.Unauthorized -> throw IllegalStateException("$what: the device rejected the LAN secret")
+        is LocalCallResult.Unauthorized -> throw IllegalStateException("$what: the device rejected the setup secret")
         is LocalCallResult.Cooldown -> throw IllegalStateException("$what: device busy, try again")
         is LocalCallResult.Error -> throw IllegalStateException("$what: $message")
     }
 
-    /** Step 1: join the setup network and read the device's ID and LAN secret. */
+    /** Step 1: join the setup network and read the device's ID and setup secret. */
     fun connectToSetupNetwork(setupPassword: String) = launchStep {
         progress(if (connector.usesSystemDialog) "Pick the GarageDoor network in the system dialog..." else "Checking WiFi...")
         val network = connector.connect(setupPassword.trim())
@@ -135,7 +139,6 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
             throw IllegalStateException("The device sent an invalid setup secret")
         }
         localSecret = setup.localSecret
-        app.garageRepository.saveManualSecret(info.deviceId, setup.localSecret)
         _state.update { it.copy(deviceId = info.deviceId, firmwareVersion = info.firmwareVersion) }
 
         progress("Scanning for WiFi networks...")
@@ -225,8 +228,13 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
             mapped = true
         }
 
+        if (!cloudBaselineRead) {
+            cloudBaseline = accounts.stateUpdatedAtSec(deviceId)
+            cloudBaselineRead = true
+        }
+
         progress("Sending the login to the device...")
-        lanClient.configureCloud(
+        val sent = lanClient.configureCloud(
             endpoint,
             secret,
             CloudConfigRequestDto(
@@ -236,13 +244,22 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
                 firebaseEmail = creds.email,
                 firebasePassword = creds.password
             )
-        ).orThrow("Sending the login to the device failed")
+        )
+        if (sent is LocalCallResult.Unauthorized) {
+            // A retry after a lost response: the device already took the login, so it is enrolled
+            // and refuses the setup secret. Anything else is a real failure.
+            val enrolled = (lanClient.getInfo(endpoint) as? LocalCallResult.Success)?.value?.enrolled == true
+            if (!enrolled) sent.orThrow("Sending the login to the device failed")
+        } else {
+            sent.orThrow("Sending the login to the device failed")
+        }
 
         progress("Waiting for the device to connect to Firebase...")
         val connected = withTimeoutOrNull(CLOUD_WAIT_TIMEOUT_MS) {
             while (true) {
-                val status = lanClient.getStatus(endpoint, secret)
-                if (status is LocalCallResult.Success && status.value.firebaseConnected) break
+                val updated = runCatching { accounts.stateUpdatedAtSec(deviceId) }.getOrNull()
+                val baseline = cloudBaseline
+                if (updated != null && (baseline == null || updated > baseline)) break
                 delay(3_000)
             }
             true
@@ -254,24 +271,8 @@ class AddDeviceViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         credentials = null  // the device stores its own login now
-
-        // The setup secret was handed out over the setup network; replace it now that the device is
-        // in the cloud. Admins get the new one through Firebase, so drop the copy saved during setup.
-        progress("Replacing the setup LAN secret...")
-        val rotated = app.garageRepository.sendCloudAction(deviceId, DeviceAction.ROTATE_SECRET)
-        if (rotated.isSuccess) {
-            app.garageRepository.forgetManualSecret(deviceId)
-        } else {
-            Log.w(TAG, "rotate_secret after enrollment failed", rotated.exceptionOrNull())
-        }
-        localSecret = null
-        _state.update {
-            it.copy(
-                step = AddDeviceStep.DONE,
-                error = if (rotated.isSuccess) null else
-                    "The device is enrolled, but replacing its setup LAN secret failed. Use Rotate on its card."
-            )
-        }
+        localSecret = null  // dead now: the enrolled device replaced its setup secret
+        _state.update { it.copy(step = AddDeviceStep.DONE, error = null) }
     }
 
     private fun boundClient(network: Network): OkHttpClient = LocalApiClient.defaultOkHttpClient()

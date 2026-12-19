@@ -53,7 +53,6 @@ fun DeviceConfigScreen(
     statusMessage: String?,
     onDismissStatus: () -> Unit,
     onBack: () -> Unit,
-    onSaveManualSecret: (String) -> Unit,
     onRefresh: () -> Unit,
     onScanWifi: () -> Unit,
     onSaveWifi: (String, String, Boolean) -> Unit,
@@ -61,8 +60,6 @@ fun DeviceConfigScreen(
     onUpdateDevice: (String, Boolean) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
-    var secretInput by rememberSaveable(device.id) { mutableStateOf(device.localSecret.orEmpty()) }
-    var secretDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var nameInput by rememberSaveable(device.id) { mutableStateOf(device.name) }
     var nameDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var sensorInverted by rememberSaveable(device.id) { mutableStateOf(device.sensorInverted) }
@@ -70,11 +67,6 @@ fun DeviceConfigScreen(
     var ssidInput by rememberSaveable { mutableStateOf("") }
     var wifiPasswordInput by rememberSaveable { mutableStateOf("") }
 
-    LaunchedEffect(device.id, device.localSecret) {
-        if (!secretDirty) {
-            secretInput = device.localSecret.orEmpty()
-        }
-    }
     LaunchedEffect(device.id, device.name) {
         if (!nameDirty) {
             nameInput = device.name
@@ -118,7 +110,7 @@ fun DeviceConfigScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // Local HMAC Secret card
+            // LAN access card: requests are signed with this user's own key, issued by the device
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Local LAN Authentication", style = MaterialTheme.typography.titleMedium)
@@ -131,27 +123,16 @@ fun DeviceConfigScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedTextField(
-                        value = secretInput,
-                        onValueChange = {
-                            secretInput = it
-                            secretDirty = true
+                    Text(
+                        text = if (device.lanUserKey.isNullOrBlank()) {
+                            "No LAN key from this device yet. The app asks for one while it is open; " +
+                                "until the device issues it, commands go through the cloud."
+                        } else {
+                            "This device issued you a LAN key; it works while you keep your access."
                         },
-                        label = { Text("64-char Local Secret") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
+                        style = MaterialTheme.typography.bodySmall
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                secretDirty = false
-                                onSaveManualSecret(secretInput)
-                            },
-                            enabled = secretInput.trim().length == 64
-                        ) {
-                            Text("Save Secret")
-                        }
                         if (device.canUseLan) {
                             OutlinedButton(
                                 onClick = {
