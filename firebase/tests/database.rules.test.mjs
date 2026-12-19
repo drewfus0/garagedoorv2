@@ -405,10 +405,10 @@ describe("Per-device member permissions", () => {
     await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/state`)));
   });
 
-  it("ota_reboot member can read localSecret and send toggle, ota_update, and reboot, but not manage users", async () => {
+  it("ota_reboot member can send toggle, ota_update, and reboot, but not manage users", async () => {
     const db = testEnv.authenticatedContext(OTA_MEMBER_UID).database();
 
-    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+    await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
     await assertSucceeds(
       set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
         id: "cmd-toggle-mem-1",
@@ -437,11 +437,11 @@ describe("Per-device member permissions", () => {
     await assertFails(get(ref(db, "/accessRequests")));
   });
 
-  it("manage_users manager can toggle, ota/reboot, read localSecret, and manage members on managed device only", async () => {
+  it("manage_users manager can toggle, ota/reboot, and manage members on managed device only", async () => {
     const db = testEnv.authenticatedContext(MANAGER_UID).database();
 
-    // Inherits toggle, ota_reboot, and localSecret on Device A
-    await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+    // Inherits toggle and ota_reboot on Device A; the retired localSecret is unreadable
+    await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
     await assertSucceeds(
       set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
         id: "cmd-mgr-toggle-1",
@@ -533,7 +533,7 @@ describe("Per-device member permissions", () => {
 });
 
 describe("Device account permissions", () => {
-  it("can read and update its own meta, state, commandAck, and localSecret", async () => {
+  it("can read and update its own meta, state, and commandAck", async () => {
     const db = testEnv.authenticatedContext(DEVICE_A_UID).database();
     await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/command`)));
     await assertSucceeds(
@@ -560,12 +560,9 @@ describe("Device account permissions", () => {
         handledAtSec: 1730000506,
       })
     );
-    await assertSucceeds(
-      set(ref(db, `/devices/${DEVICE_A_ID}/localSecret`), "c".repeat(64))
-    );
   });
 
-  it("rejects invalid door state or malformed localSecret from device", async () => {
+  it("rejects invalid door state from device", async () => {
     const db = testEnv.authenticatedContext(DEVICE_A_UID).database();
     await assertFails(
       set(ref(db, `/devices/${DEVICE_A_ID}/state`), {
@@ -580,7 +577,6 @@ describe("Device account permissions", () => {
         ssid: "x".repeat(33),
       })
     );
-    await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/localSecret`), "too-short"));
   });
 
   it("cannot write its own command node", async () => {
@@ -666,7 +662,7 @@ describe("Device enrollment (admin maps a new device account)", () => {
     }
   });
 
-  it("the new device account can then publish its meta, state, and localSecret", async () => {
+  it("the new device account can then publish its meta", async () => {
     const adminDb = testEnv.authenticatedContext(USER_UID).database();
     await assertSucceeds(update(ref(adminDb), mapUpdate(NEW_DEVICE_UID, NEW_DEVICE_ID)));
     const deviceDb = testEnv.authenticatedContext(NEW_DEVICE_UID).database();
@@ -678,8 +674,8 @@ describe("Device enrollment (admin maps a new device account)", () => {
         bootAtSec: 1730000000,
       })
     );
-    await assertSucceeds(set(ref(deviceDb, `/devices/${NEW_DEVICE_ID}/localSecret`), VALID_LOCAL_SECRET));
-    await assertFails(set(ref(deviceDb, `/devices/${DEVICE_A_ID}/localSecret`), VALID_LOCAL_SECRET));
+    await assertSucceeds(set(ref(deviceDb, `/devices/${NEW_DEVICE_ID}/meta/name`), "Garage Door"));
+    await assertFails(set(ref(deviceDb, `/devices/${DEVICE_A_ID}/meta/name`), "Garage Door"));
   });
 
   it("admins cannot repoint an existing mapping or map a malformed device ID", async () => {
@@ -743,9 +739,9 @@ describe("Device enrollment (admin maps a new device account)", () => {
       })
     );
     const replacementDb = testEnv.authenticatedContext(replacement).database();
-    await assertSucceeds(set(ref(replacementDb, `/devices/${NEW_DEVICE_ID}/localSecret`), VALID_LOCAL_SECRET));
+    await assertSucceeds(set(ref(replacementDb, `/devices/${NEW_DEVICE_ID}/meta/name`), "Garage Door"));
     const oldDb = testEnv.authenticatedContext(NEW_DEVICE_UID).database();
-    await assertFails(set(ref(oldDb, `/devices/${NEW_DEVICE_ID}/localSecret`), VALID_LOCAL_SECRET));
+    await assertFails(set(ref(oldDb, `/devices/${NEW_DEVICE_ID}/meta/name`), "Garage Door"));
   });
 
   it("retiring an owned device removes the mapping and the owner together", async () => {
@@ -779,7 +775,7 @@ describe("Device enrollment (admin maps a new device account)", () => {
       if (snap.exists()) throw new Error("mapping should be gone");
     });
     const retiredDb = testEnv.authenticatedContext(DEVICE_B_UID).database();
-    await assertFails(set(ref(retiredDb, `/devices/${DEVICE_B_ID}/localSecret`), VALID_LOCAL_SECRET));
+    await assertFails(set(ref(retiredDb, `/devices/${DEVICE_B_ID}/meta/name`), "Garage Door"));
   });
 
   it("managers, members, devices, and outsiders cannot create or delete mappings", async () => {
@@ -796,50 +792,46 @@ describe("Device enrollment (admin maps a new device account)", () => {
   });
 });
 
-describe("localSecret rotation command", () => {
-  const rotateCmd = (uid, id) => ({
-    id,
-    action: "rotate_secret",
-    requestedAtMs: serverTimestamp(),
-    requestedBy: uid,
-  });
-
-  it("admins can rotate the secret on any device", async () => {
-    const legacy = testEnv.authenticatedContext(USER_UID).database();
-    const structured = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
-    await assertSucceeds(set(ref(legacy, `/devices/${DEVICE_A_ID}/command`), rotateCmd(USER_UID, "cmd-rotate-admin-1")));
-    await assertSucceeds(
-      set(ref(structured, `/devices/${DEVICE_B_ID}/command`), rotateCmd(STRUCTURED_ADMIN_UID, "cmd-rotate-admin-2"))
-    );
-  });
-
-  it("manage_users can rotate only on the device they manage", async () => {
-    const db = testEnv.authenticatedContext(MANAGER_UID).database();
-    await assertSucceeds(set(ref(db, `/devices/${DEVICE_A_ID}/command`), rotateCmd(MANAGER_UID, "cmd-rotate-mgr-01")));
-    await assertFails(set(ref(db, `/devices/${DEVICE_B_ID}/command`), rotateCmd(MANAGER_UID, "cmd-rotate-mgr-02")));
-  });
-
-  it("ota_reboot and toggle members cannot rotate", async () => {
-    const ota = testEnv.authenticatedContext(OTA_MEMBER_UID).database();
-    const toggle = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
-    await assertFails(set(ref(ota, `/devices/${DEVICE_A_ID}/command`), rotateCmd(OTA_MEMBER_UID, "cmd-rotate-ota-01")));
-    await assertFails(
-      set(ref(toggle, `/devices/${DEVICE_A_ID}/command`), rotateCmd(TOGGLE_MEMBER_UID, "cmd-rotate-tgl-01"))
-    );
-  });
-
-  it("device can ack secret_rotated and publish the new secret; ota_reboot member reads it", async () => {
+describe("Retired localSecret", () => {
+  it("nobody can write rotate_secret or ack secret_rotated any more", async () => {
+    for (const uid of [USER_UID, STRUCTURED_ADMIN_UID, MANAGER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(
+        set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+          id: `cmd-rotate-${uid}`.slice(0, 64).padEnd(8, "x"),
+          action: "rotate_secret",
+          requestedAtMs: serverTimestamp(),
+          requestedBy: uid,
+        })
+      );
+    }
     const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
-    await assertSucceeds(
+    await assertFails(
       set(ref(device, `/devices/${DEVICE_A_ID}/commandAck`), {
         id: "cmd-rotate-admin-1",
         status: "secret_rotated",
         handledAtSec: 1730000700,
       })
     );
-    await assertSucceeds(set(ref(device, `/devices/${DEVICE_A_ID}/localSecret`), "d".repeat(64)));
-    const ota = testEnv.authenticatedContext(OTA_MEMBER_UID).database();
-    await assertSucceeds(get(ref(ota, `/devices/${DEVICE_A_ID}/localSecret`)));
+  });
+
+  it("only admins can read a leftover copy; members can't", async () => {
+    await assertSucceeds(get(ref(testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database(), `/devices/${DEVICE_A_ID}/localSecret`)));
+    for (const uid of [MANAGER_UID, OTA_MEMBER_UID, TOGGLE_MEMBER_UID, DEVICE_B_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/localSecret`)));
+    }
+  });
+
+  it("the device and admins may delete it, nobody may write a new one", async () => {
+    const device = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertFails(set(ref(device, `/devices/${DEVICE_A_ID}/localSecret`), "d".repeat(64)));
+    await assertFails(remove(ref(testEnv.authenticatedContext(DEVICE_B_UID).database(), `/devices/${DEVICE_A_ID}/localSecret`)));
+    await assertFails(remove(ref(testEnv.authenticatedContext(MANAGER_UID).database(), `/devices/${DEVICE_A_ID}/localSecret`)));
+    await assertSucceeds(remove(ref(device, `/devices/${DEVICE_A_ID}/localSecret`)));
+    const admin = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertFails(set(ref(admin, `/devices/${DEVICE_B_ID}/localSecret`), "e".repeat(64)));
+    await assertSucceeds(remove(ref(admin, `/devices/${DEVICE_B_ID}/localSecret`)));
   });
 });
 
