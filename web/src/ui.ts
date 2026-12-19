@@ -24,7 +24,6 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 export interface DeviceCardActions {
   onToggle: (deviceId: string) => Promise<void>;
   onConfirmedAction: (deviceId: string, deviceName: string, action: Exclude<DeviceAction, "toggle">) => void;
-  onCopySecret: (secret: string, deviceName: string) => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -98,11 +97,9 @@ interface DeviceCardHandle {
   secondaryWrap: HTMLElement;
   otaBtn: HTMLButtonElement;
   rebootBtn: HTMLButtonElement;
-  rotateBtn: HTMLButtonElement;
-  copyBtn: HTMLButtonElement;
+  recheckBtn: HTMLButtonElement;
   deviceId: string;
   deviceName: string;
-  localSecret: string | undefined;
   actions: DeviceCardActions;
 }
 
@@ -156,12 +153,10 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   otaBtn.type = "button";
   const rebootBtn = el("button", "btn btn-secondary btn-sm", "Reboot");
   rebootBtn.type = "button";
-  const rotateBtn = el("button", "btn btn-secondary btn-sm", "Rotate Local Secret");
-  rotateBtn.type = "button";
-  const copyBtn = el("button", "btn btn-secondary btn-sm", "Copy Local Secret");
-  copyBtn.type = "button";
+  const recheckBtn = el("button", "btn btn-secondary btn-sm", "Re-check LAN Keys");
+  recheckBtn.type = "button";
 
-  secondaryWrap.append(otaBtn, rebootBtn, rotateBtn, copyBtn);
+  secondaryWrap.append(otaBtn, rebootBtn, recheckBtn);
   actionsWrap.append(toggleBtn, secondaryWrap);
   // Holds its place while empty (see .toggle-status) so showing a status doesn't move the card's contents.
   const toggleStatusEl = el("div", "toggle-status", "\u00a0");
@@ -189,11 +184,9 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
     secondaryWrap,
     otaBtn,
     rebootBtn,
-    rotateBtn,
-    copyBtn,
+    recheckBtn,
     deviceId,
     deviceName: `Garage ${deviceId}`,
-    localSecret: undefined,
     actions,
   };
 
@@ -208,13 +201,8 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   rebootBtn.addEventListener("click", () => {
     handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "reboot");
   });
-  rotateBtn.addEventListener("click", () => {
-    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "rotate_secret");
-  });
-  copyBtn.addEventListener("click", () => {
-    if (handle.localSecret) {
-      handle.actions.onCopySecret(handle.localSecret, handle.deviceName);
-    }
+  recheckBtn.addEventListener("click", () => {
+    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "lan_recheck");
   });
 
   deviceCardHandles.set(card, handle);
@@ -252,7 +240,6 @@ function patchDeviceCard(
 ): void {
   const name = device.meta?.name || `Garage ${device.id}`;
   handle.deviceName = name;
-  handle.localSecret = device.localSecret;
   handle.actions = actions;
 
   if (handle.nameEl.textContent !== name) {
@@ -325,12 +312,11 @@ function patchDeviceCard(
 
   const otaLabel = fwUpdate ? `Update to v${fwUpdate}` : "Check OTA Update";
   if (handle.otaBtn.textContent !== otaLabel) handle.otaBtn.textContent = otaLabel;
-  const showCopy = Boolean(device.localSecret);
+  const showRecheck = canManageUsersLevel(device.accessLevel);
   handle.otaBtn.hidden = !showOtaReboot;
   handle.rebootBtn.hidden = !showOtaReboot;
-  handle.rotateBtn.hidden = !canManageUsersLevel(device.accessLevel);
-  handle.copyBtn.hidden = !showCopy;
-  handle.secondaryWrap.hidden = !showOtaReboot && !showCopy;
+  handle.recheckBtn.hidden = !showRecheck;
+  handle.secondaryWrap.hidden = !showOtaReboot && !showRecheck;
   handle.actionsWrap.hidden = !showToggle && handle.secondaryWrap.hidden;
 }
 

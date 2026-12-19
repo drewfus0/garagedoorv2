@@ -57,38 +57,6 @@ export function canManageUsersLevel(level: DeviceAccessLevel | undefined): boole
   return level === "manage_users";
 }
 
-/**
- * Devices whose localSecret this user can read (admins: every device; members: ota_reboot or
- * manage_users grants). Mirrors the `localSecret` read rule in database.rules.json.
- */
-export function secretHolderDeviceIds(
-  user: Pick<UserAccessRecord, "role" | "devices"> | null,
-  allDeviceIds: Iterable<string>
-): Set<string> {
-  if (!user) return new Set();
-  if (user.role === "admin") return new Set(allDeviceIds);
-  return new Set(
-    Object.entries(user.devices)
-      .filter(([, level]) => canOtaRebootLevel(level))
-      .map(([deviceId]) => deviceId)
-  );
-}
-
-/**
- * Devices whose localSecret must be rotated after an access change: the user could read the
- * secret before and can't any more, so their copy has to stop working.
- */
-export function devicesNeedingSecretRotation(
-  before: Pick<UserAccessRecord, "role" | "devices"> | null,
-  after: Pick<UserAccessRecord, "role" | "devices"> | null,
-  allDeviceIds: Iterable<string>
-): string[] {
-  const ids = Array.from(allDeviceIds);
-  const had = secretHolderDeviceIds(before, ids);
-  const has = secretHolderDeviceIds(after, ids);
-  return Array.from(had).filter((id) => !has.has(id)).sort();
-}
-
 const LEVEL_RANK: Record<DeviceAccessLevel, number> = { none: 0, toggle: 1, ota_reboot: 2, manage_users: 3 };
 
 /** The user's effective level on one device for LAN keys: admins rank above every grant. */
@@ -101,7 +69,7 @@ export function lanRank(user: Pick<UserAccessRecord, "role" | "devices"> | null,
 /**
  * Devices where the user's level went down (including to no access, or losing admin). Each gets a
  * lan_recheck command so the device revokes or downgrades that user's LAN key now rather than at
- * its next hourly check. Mirrors `devicesNeedingLanRecheck` in Android's SecretRotation.kt.
+ * its next hourly check. Mirrors `devicesNeedingLanRecheck` in Android's AccessChange.kt.
  */
 export function devicesNeedingLanRecheck(
   before: Pick<UserAccessRecord, "role" | "devices"> | null,

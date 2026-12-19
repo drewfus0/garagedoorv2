@@ -38,7 +38,6 @@ import {
   canOtaRebootLevel,
   denyAccessRequest,
   devicesNeedingLanRecheck,
-  devicesNeedingSecretRotation,
   DEVICE_ACCESS_LEVELS,
   getManagedDeviceIds,
   removeUser,
@@ -371,12 +370,6 @@ function rerenderDevices(): void {
     onConfirmedAction: (deviceId, deviceName, action: Exclude<DeviceAction, "toggle">) => {
       void handleConfirmedAction(deviceId, deviceName, action);
     },
-    onCopySecret: (secret, deviceName) => {
-      void navigator.clipboard
-        .writeText(secret)
-        .then(() => showStatus(`Copied localSecret for ${deviceName}.`))
-        .catch(() => showStatus("Could not access clipboard."));
-    },
   }, {
     myUid: currentUser?.uid,
     userNames: new Map(latestUsers.map((u) => [u.uid, u.displayName || u.email || "another user"])),
@@ -456,7 +449,7 @@ function rerenderUsersView(): void {
           if (existingUser) {
             // Approving never removes grants ("none" is skipped) but can lower a level.
             const applied = Object.fromEntries(Object.entries(grants).filter(([, lvl]) => lvl !== "none"));
-            await rotateSecretsAfterAccessChange(existingUser, {
+            await recheckLanAfterAccessChange(existingUser, {
               role: role === "admin" ? "admin" : existingUser.role,
               devices: role === "admin" ? existingUser.devices : applyDeviceGrants(existingUser.devices, applied),
             });
@@ -491,7 +484,7 @@ function rerenderUsersView(): void {
         try {
           await updateUserRole(user.uid, newRole);
           showStatus(`Updated role to ${newRole}.`);
-          await rotateSecretsAfterAccessChange(user, { role: newRole, devices: user.devices });
+          await recheckLanAfterAccessChange(user, { role: newRole, devices: user.devices });
         } catch (err) {
           showStatus(`Role update failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -500,7 +493,7 @@ function rerenderUsersView(): void {
         try {
           await updateUserDeviceLevel(user.uid, deviceId, level);
           showStatus(`Updated access level for ${user.displayName || user.email || user.uid}.`);
-          await rotateSecretsAfterAccessChange(user, {
+          await recheckLanAfterAccessChange(user, {
             role: user.role,
             devices: applyDeviceGrants(user.devices, { [deviceId]: level }),
           });
@@ -519,7 +512,7 @@ function rerenderUsersView(): void {
         try {
           await removeUser(user.uid);
           showStatus("User removed.");
-          await rotateSecretsAfterAccessChange(user, null);
+          await recheckLanAfterAccessChange(user, null);
         } catch (err) {
           showStatus(`Remove failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -529,11 +522,10 @@ function rerenderUsersView(): void {
 }
 
 /**
- * After a user's access is reduced, rotates the LAN secret on every device whose secret they
- * could read before but not any more, so a copy they kept stops working. Remaining users'
- * apps receive the new secret through their existing RTDB listeners.
+ * After a user's access is reduced, sends lan_recheck to every device where their level went
+ * down, so the device revokes or downgrades their LAN key now instead of at its hourly check.
  */
-async function rotateSecretsAfterAccessChange(
+async function recheckLanAfterAccessChange(
   before: UserAccessRecord,
   after: Pick<UserAccessRecord, "role" | "devices"> | null
 ): Promise<void> {
@@ -552,27 +544,6 @@ async function rotateSecretsAfterAccessChange(
   if (recheckFailed.length > 0) {
     showStatus(
       `Access updated, but the LAN key re-check failed on: ${recheckFailed.join(", ")}. Those doors catch up when they reconnect, or within an hour.`
-    );
-  }
-
-  const deviceIds = devicesNeedingSecretRotation(before, after, allDeviceIds);
-  if (deviceIds.length === 0) return;
-
-  const failed: string[] = [];
-  for (const deviceId of deviceIds) {
-    try {
-      await sendDeviceCommand(deviceId, "rotate_secret", currentUser.uid);
-    } catch {
-      failed.push(deviceId);
-    }
-  }
-  if (failed.length > 0) {
-    showStatus(
-      `Access updated, but rotating the LAN secret failed on: ${failed.join(", ")}. Use "Rotate Local Secret" on those doors.`
-    );
-  } else {
-    showStatus(
-      `Access updated. LAN secret rotation sent to ${deviceIds.length} door${deviceIds.length === 1 ? "" : "s"}; check each card's Last Ack for "secret_rotated".`
     );
   }
 }
@@ -597,13 +568,6 @@ async function handleConfirmedAction(
       message: "The controller will restart cleanly while keeping the garage relay de-energized.",
       confirmLabel: "Reboot Device",
       sent: `Reboot command sent to ${deviceName}.`,
-    },
-    rotate_secret: {
-      title: `Rotate the LAN secret for ${deviceName}?`,
-      message:
-        "The device generates a new local secret and the old one stops working immediately. Apps of users who still have access pick up the new one automatically; the device's own web page needs it pasted again.",
-      confirmLabel: "Rotate Secret",
-      sent: `Secret rotation requested for ${deviceName}.`,
     },
     lan_recheck: {
       title: `Re-check LAN keys on ${deviceName}?`,
@@ -1188,7 +1152,7 @@ addUserForm.addEventListener("submit", async (event) => {
     refreshAddUserFormOptions();
     showStatus(`Saved access for ${uid}.`);
     if (existing) {
-      await rotateSecretsAfterAccessChange(existing, {
+      await recheckLanAfterAccessChange(existing, {
         role: role === "admin" ? "admin" : existing.role,
         devices: role === "admin" ? existing.devices : applyDeviceGrants(existing.devices, grants),
       });

@@ -1,9 +1,9 @@
 import { onValue, ref, serverTimestamp, set, type Unsubscribe } from "firebase/database";
 import { db } from "./firebase";
-import { canOtaRebootLevel, type CurrentUserAccess, type DeviceAccessLevel } from "./users";
+import { type CurrentUserAccess, type DeviceAccessLevel } from "./users";
 
 export type DoorState = "open" | "closed" | "unknown";
-export type DeviceAction = "toggle" | "ota_update" | "reboot" | "rotate_secret" | "lan_recheck";
+export type DeviceAction = "toggle" | "ota_update" | "reboot" | "lan_recheck";
 
 export interface DeviceMeta {
   name?: string;
@@ -49,7 +49,6 @@ export interface DeviceRecord {
   commandAck?: DeviceCommandAck;
   command?: DeviceCommand;
   localToggle?: DeviceLocalToggle;
-  localSecret?: string;
   accessLevel: DeviceAccessLevel;
 }
 
@@ -81,7 +80,6 @@ export function subscribeDevicesForAccess(
             commandAck: value?.commandAck,
             command: value?.command,
             localToggle: value?.localToggle,
-            localSecret: value?.localSecret,
             accessLevel: "manage_users" as DeviceAccessLevel,
           }))
           .sort((a, b) => (a.meta?.name || a.id).localeCompare(b.meta?.name || b.id));
@@ -189,19 +187,6 @@ export function subscribeDevicesForAccess(
         handleErr
       )
     );
-
-    if (canOtaRebootLevel(level)) {
-      unsubs.push(
-        onValue(
-          ref(db, `/devices/${deviceId}/localSecret`),
-          (snap) => {
-            const val = typeof snap.val() === "string" ? (snap.val() as string) : undefined;
-            updateField((cur) => ({ ...cur, localSecret: val }));
-          },
-          handleErr
-        )
-      );
-    }
   }
 
   return () => {
