@@ -55,7 +55,7 @@ To flash: jumper GPIO0 to GND, press RESET, upload, then remove the jumper and p
    cd firmware && pio run -e lolin_d32_pro -t upload --upload-port COM5          # Windows
    cd firmware && pio run -e lolin_d32_pro -t upload --upload-port /dev/ttyUSB0  # Linux
    ```
-   Flashing the app preserves LittleFS (`/config.json`, WiFi, Firebase credentials, `localSecret`). `pio run -t erase` wipes everything, including the device's secrets.
+   Flashing the app preserves LittleFS (`/config.json`, WiFi, Firebase credentials, setup secret, `/lan_keys.json`). `pio run -t erase` wipes everything, including the device's secrets.
 
 ### Serial Log Capture
 For interactive viewing: `cd firmware && pio device monitor` (115200 baud, with the ESP32 exception decoder).
@@ -72,20 +72,24 @@ python .agents/skills/esp32-bench-workflow/scripts/capture-serial.py \
 ### Local LAN HMAC API Testing
 Test `/api/v1/*` endpoints over mDNS or the AP IP (`192.168.4.1`) with [scripts/test-local-api.sh](../../../scripts/test-local-api.sh) (needs `curl`, `node`, and `openssl`; all present in Git Bash):
 ```bash
-./scripts/test-local-api.sh garage-<deviceId>.local "<localSecret>" GET /api/v1/status
-./scripts/test-local-api.sh garage-<deviceId>.local "<localSecret>" POST /api/v1/toggle '{}'
+# Enrolled device: your own LAN key from /devices/<deviceId>/lanKeys/<uid> (Firebase console or CLI)
+LAN_UID="<uid>" ./scripts/test-local-api.sh garage-<deviceId>.local "<lanKey>" GET /api/v1/status
+LAN_UID="<uid>" ./scripts/test-local-api.sh garage-<deviceId>.local "<lanKey>" POST /api/v1/toggle '{}'
+# Unenrolled device: its setup secret, no LAN_UID
+./scripts/test-local-api.sh 192.168.4.1 "<setupSecret>" GET /api/v1/status
 ```
+An enrolled device answers `401` to the setup secret.
 `POST /api/v1/toggle` pulses the real relay. Confirm with the user before toggling a door that is installed.
 
 ### Enrolling a New Controller
 `./scripts/flash-device.sh --port COMx` flashes and prints the device ID and setup WiFi password; then use the
-Android app's Add device flow (README "Add a New Controller"). An unenrolled device in AP mode serves its LAN
-secret at `GET /api/v1/setup/secret` to setup-network clients only.
+Android app's Add device flow (README "Add a New Controller"). An unenrolled device serves its setup
+secret at `GET /api/v1/setup/secret` to setup-network clients only; it stops working once the device is enrolled.
 
 ### Cloud Credential Provisioning (manual fallback)
 Push Firebase device credentials to the controller over LAN without reflashing:
 ```bash
-./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
+./scripts/configure-device-cloud.sh garage-<deviceId>.local "<setupSecret>" "<deviceEmail>" "<devicePassword>"
 ```
 
 ## 3. Validation Checkpoints

@@ -110,9 +110,11 @@ Adoption").
 The Android flow above talks to the device directly, which an HTTPS web page can't do.
 
 Manual fallback (no Android): create the account in the Firebase console, add `/accessControl/devices/<uid>` =
-`"<deviceId>"` and `/accessControl/deviceOwners/<deviceId>` = `"<uid>"`, and push the login over the LAN:
+`"<deviceId>"` and `/accessControl/deviceOwners/<deviceId>` = `"<uid>"`, and push the login over the LAN with
+the device's setup secret (from `GET http://192.168.4.1/api/v1/setup/secret` while joined to its setup network;
+it only works until the device is enrolled):
 ```bash
-./scripts/configure-device-cloud.sh garage-<deviceId>.local "<localSecret>" "<deviceEmail>" "<devicePassword>"
+./scripts/configure-device-cloud.sh garage-<deviceId>.local "<setupSecret>" "<deviceEmail>" "<devicePassword>"
 ```
 
 Bump `FIRMWARE_VERSION`, build and sign `firmware.bin`, generate SHA-256 `version.json`, rebuild the web app, deploy to

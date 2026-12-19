@@ -108,8 +108,7 @@
       },
       "lanKeys": {
         "<userUid>": "<64-char-hex per-user key>"
-      },
-      "localSecret": "<64-char-hex-secret>"
+      }
     }
   }
 }
@@ -118,16 +117,17 @@
 ### Security Invariants
 - `/accessControl` root and `/accessControl/devices` are non-readable by all clients. Global admins may **create** a mapping `/accessControl/devices/{deviceUid}: "<6 lowercase hex device ID>"` (device enrollment) or **delete** one (retiring a device), but never repoint an existing mapping. Nobody else can write there.
 - **One account per device ID:** `/accessControl/deviceOwners/{deviceId}: "<deviceUid>"` is the reverse index, readable and writable only by global admins. A mapping can only be created in the same update that makes its uid the owner, and an owner entry must always point at a uid whose mapping is that device ID. So a second account can't be mapped to an owned device ID. Re-enrolling a board swaps the owner in one update that also deletes the old account's mapping; retiring deletes the mapping and the owner together. Mappings created before this rule need their owner entry added once (console), or a duplicate could still be created for them.
-- **Global Admins** (`accessControl/users/{uid} === true` or `role === "admin"`) can read all `/devices` (including `localSecret`), write any command to `/devices/{deviceId}/command`, manage all users in `/accessControl/users` (except self-deletion/self-demotion), and manage `/accessRequests`.
+- **Global Admins** (`accessControl/users/{uid} === true` or `role === "admin"`) can read all `/devices`, write any command to `/devices/{deviceId}/command`, manage all users in `/accessControl/users` (except self-deletion/self-demotion), and manage `/accessRequests`.
 - **Per-Device Members** (`accessControl/users/{uid}/role === "member"`) have a hierarchical access level per device under `devices/{deviceId}`:
-  - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, `localToggle`, and write `action: "toggle"` to `/devices/{deviceId}/command` (cannot read `localSecret`).
-  - `"ota_reboot"`: everything in `"toggle"`, plus read `localSecret` and write `action: "ota_update" | "reboot"`.
-  - `"manage_users"`: everything in `"ota_reboot"`, plus write `action: "rotate_secret" | "lan_recheck"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
+  - `"toggle"`: read device `meta`, `state`, `command`, `commandAck`, `localToggle`, and write `action: "toggle"` to `/devices/{deviceId}/command`.
+  - `"ota_reboot"`: everything in `"toggle"`, plus write `action: "ota_update" | "reboot"`.
+  - `"manage_users"`: everything in `"ota_reboot"`, plus write `action: "lan_recheck"`, plus (with synchronized `/accessControl/managers/{uid}/{deviceId}: true`) read `/accessControl/users` & `/accessRequests`, onboard/edit non-admin `member` levels on managed devices, and delete handled `/accessRequests/{uid}`.
 - **`/deviceDirectory`** is readable by any signed-in user on purpose: it lists device names so people can pick a door when requesting access. Rules only allow a `name` field there; nothing else about a device is exposed.
 - **Manager index consistency:** a manager can only lower or remove someone's `manage_users` grant in the same update that deletes the matching `/accessControl/managers/{uid}/{deviceId}` entry, so no stale entry keeps read access to the user list. Admin writes aren't constrained this way (admins can read everything anyway), but both clients clean up the index.
 - **Authenticated non-allowlisted users** can read their own `/accessControl/users/{uid}` and create/update/delete their own `/accessRequests/{uid}`.
-- Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, `localToggle`, `localSecret`, and `lanKeys` (plus delete `lanKeyRequests`). They can also read any user's `/accessControl/users/{uid}/role` and that user's grant on themselves, to check LAN key access.
-- **`localToggle`** is the latest toggle received over the LAN API (`POST /api/v1/toggle`), written by the device after the pulse: `status` (`executed` or `cooldown`), the requester's IP in `from`, `atSec`, and `uid` when the caller used a per-user LAN key (absent for the shared `localSecret`). A newer LAN toggle replaces it.
+- Allowlisted devices (`accessControl/devices/{uid} === $deviceId`) can read their own device subtrees and write only their own `meta`, `state`, `commandAck`, `localToggle`, and `lanKeys` (plus delete `lanKeyRequests` and a leftover `localSecret`). They can also read any user's `/accessControl/users/{uid}/role` and that user's grant on themselves, to check LAN key access.
+- **`localToggle`** is the latest toggle received over the LAN API (`POST /api/v1/toggle`), written by the device after the pulse: `status` (`executed` or `cooldown`), the requester's IP in `from`, `atSec`, and `uid` when the caller used a per-user LAN key (absent when an unenrolled device was toggled with its setup secret). A newer LAN toggle replaces it.
+- **`localSecret`** is retired (2.1.0-alpha.18). Older firmware published the shared LAN secret there; it can now only be deleted (by the device or an admin), and current firmware deletes any leftover copy when it connects. Only admins can read a copy that is still there.
 - **`lanKeyRequests/{uid}`** can be written only by that user, only as `now`, and only with a grant on the device (or as an admin); the device reads and deletes them. **`lanKeys/{uid}`** is written only by the device (64 lowercase hex) and readable only by that uid (and admins). See "Per-User LAN Keys".
 
 ### Device Stream (firmware 2.1.0-alpha.17+)
@@ -168,7 +168,7 @@ Each user gets their own LAN key, issued by the device after it checks that user
    a factory reset) are deleted from `lanKeys` after each re-check.
 5. **Revocation trigger.** Both apps send `lan_recheck` (admins and `manage_users` on that device) to
    every device where a change lowered someone's level or removed it, including admin demotion
-   (`devicesNeedingLanRecheck` in `web/src/users.ts` and `SecretRotation.kt`). The device acks
+   (`devicesNeedingLanRecheck` in `web/src/users.ts` and `AccessChange.kt`). The device acks
    `lan_rechecked`.
 
 A factory reset (either hold) deletes every stored key.
@@ -201,16 +201,15 @@ A device built with the project's API key and database URL (`BOOTSTRAP_FIREBASE_
    `adoptedName` exists because admin apps copy each device's reported name into `deviceDirectory`, which
    would put the old name back before the device goes live. Admins write it; only that device deletes it.
 
-Until adopted, the device counts as unenrolled: its setup network stays up and `localSecret` keeps full
+Until adopted, the device counts as unenrolled: its setup network stays up and its setup secret keeps full
 access. A login handed over by the app's own enrollment flow (`POST /api/v1/device`) counts as registered
 and adopted. Admin apps delete expired invites and records older than a day when they load (no Cloud
 Functions on the Spark plan).
 
-### LAN Secret Rotation (`rotate_secret`)
-- Admins and `manage_users` (on that device) can send `action: "rotate_secret"`. The device generates a new random 64-hex `localSecret`, saves it to flash, switches to it immediately (no grace period), acks `status: "secret_rotated"` (or `"error"` if the save failed), and uploads it to `/devices/{deviceId}/localSecret`, retrying every 30 s until the write succeeds.
-- Clients that can still read `localSecret` (`ota_reboot`+ and admins) receive the new value through their existing RTDB listeners. A LAN call with the old secret gets `401`, which is safe to retry over the cloud.
-- The web and Android user-management screens send `rotate_secret` automatically when a change removes a user's ability to read a device's secret (removal, demotion from admin, or lowering below `ota_reboot`). Each device card also has a manual "Rotate" button for `manage_users`.
-- The Android app deletes cloud-synced secrets for devices the user can no longer read, and deletes every stored secret on sign-out.
+### Access Changes (`lan_recheck`)
+- When a change lowers a user's level on a device (removal, demotion from admin, or a lower grant), the web and Android user-management screens send `action: "lan_recheck"` to that device, which re-checks every LAN key now instead of at its hourly check (see "Per-User LAN Keys"). Each device card also has a "Re-check LAN Keys" button for admins and `manage_users`.
+- The old `rotate_secret` command and its `secret_rotated` ack were removed with the shared secret in 2.1.0-alpha.18; the rules refuse both.
+- The Android app deletes cached LAN keys for devices the user can no longer see, and every stored key on sign-out.
 
 ---
 
@@ -226,7 +225,7 @@ All responses use `Content-Type: application/json`.
    <METHOD>\n<PATH>\n<NONCE>\n<BODY>
    ```
    Where `<METHOD>` is uppercase (`GET`, `POST`, `DELETE`), `<PATH>` is the request URI path (e.g. `/api/v1/toggle`), `<NONCE>` is the issued nonce, and `<BODY>` is the exact raw HTTP request body (empty string `""` for requests without a body).
-3. Compute `HMAC-SHA256(key = localSecret, message)` as lowercase hex.
+3. Compute `HMAC-SHA256(key = setup secret, message)` as lowercase hex (the v1 format, for an unenrolled device only; enrolled devices need a per-user key, below).
 4. Send headers:
    - `X-Nonce: <nonce>`
    - `X-Signature: <hex-hmac>`
@@ -235,17 +234,22 @@ All responses use `Content-Type: application/json`.
 **Per-user keys (API v2).** Add `X-User: <uid>` and sign with that user's key over
 `<METHOD>\n<PATH>\n<NONCE>\n<UID>\n<BODY>`, so a signature can't be replayed under another uid. An
 unknown uid gets the same `401` as a bad signature (the nonce is consumed either way). Without
-`X-User`, the request is checked against `localSecret` in the v1 format.
+`X-User`, the request is checked against the setup secret in the v1 format, and only while the device
+is unenrolled.
 
 **Access levels.** A call below the endpoint's level returns `403 insufficient_level`.
 
 | Credential | Level |
 | :--- | :--- |
 | Per-user key | The user's level when the key was last checked: `toggle`, `ota_reboot`, `manage_users` or `admin` |
-| `localSecret`, device not enrolled (setup) | full access |
-| `localSecret`, device enrolled | `ota_reboot` (so WiFi and device settings need a `manage_users` or admin user key) |
+| Setup secret, device not enrolled (setup) | full access |
+| Setup secret, device enrolled | refused (`401`) |
 
-The device's own web page only knows `localSecret`, so once enrolled it can show status, toggle and start an OTA, but not change WiFi or settings.
+The setup secret is a random 64-hex value generated on first boot and replaced whenever the device is
+enrolled (adoption or `POST /api/v1/device` with a login) and on a factory reset. It is never published
+to Firebase. The device's own web page only knows the setup secret, so once enrolled it shows device
+info only; use the apps for everything else. (Before 2.1.0-alpha.18 this was the shared `localSecret`,
+published to Firebase and accepted at `ota_reboot` level after enrollment.)
 6. Each nonce is bound to the IPv4 address that requested it; presenting it from another address fails without consuming it. The device holds 8 nonces, at most 2 per address. A host asking for more recycles its own oldest, so one host flooding `/api/v1/challenge` cannot evict other clients' nonces.
 
 ### Endpoints
@@ -253,7 +257,7 @@ The device's own web page only knows `localSecret`, so once enrolled it can show
 | Method | Path | Auth | Description |
 | :--- | :--- | :---: | :--- |
 | `GET` | `/api/v1/info` | No | `{ deviceId, name, firmwareVersion, apiVersion, mode, enrolled }` (`enrolled`: has a Firebase login; 2.1.0-alpha.3+) |
-| `GET` | `/api/v1/setup/secret` | No | `{ deviceId, localSecret }`, only to a client connected through the setup network (`GarageDoor-<id>`, the request arrives on `192.168.4.1`) of a device that is not enrolled. Otherwise `403 not_in_setup`. Trust on first use: joining the setup network needs its WPA2 password. |
+| `GET` | `/api/v1/setup/secret` | No | `{ deviceId, localSecret }` (the setup secret; the field keeps its old name), only to a client connected through the setup network (`GarageDoor-<id>`, the request arrives on `192.168.4.1`) of a device that is not enrolled. Otherwise `403 not_in_setup`. Trust on first use: joining the setup network needs its WPA2 password. |
 | `GET` | `/api/v1/challenge` | No | `{ nonce, expiresInSec }` |
 | `GET` | `/api/v1/status` | HMAC `toggle` | `{ doorState, uptimeSec, freeHeap, rssi, ssid, ip, firebaseConnected, sensorInverted, relayActive, cooldownRemainingMs }` |
 | `POST` | `/api/v1/toggle` | HMAC `toggle` | Triggers 300 ms relay pulse. The caller's uid (user key) goes into `localToggle.uid`. Returns `200` `{ status: "triggered" }` or `429` `{ error: "cooldown", cooldownRemainingMs }`. |
@@ -277,7 +281,7 @@ The device's own web page only knows `localSecret`, so once enrolled it can show
 | Hold | LED while holding | On release |
 | :--- | :--- | :--- |
 | < 3 s | normal | nothing |
-| 3 to 10 s | solid | Forget the Firebase login, generate a new `localSecret`, keep WiFi, name and sensor polarity; reboot |
+| 3 to 10 s | solid | Forget the Firebase login and LAN keys, generate a new setup secret, keep WiFi, name and sensor polarity; reboot |
 | 10 to 30 s | fast blink | Delete every config file (WiFi, secrets, settings); reboot to defaults |
 | > 30 s | off | nothing (treated as a stuck or wet pad) |
 

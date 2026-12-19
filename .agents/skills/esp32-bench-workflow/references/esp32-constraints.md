@@ -49,7 +49,7 @@ Reference notes for the LOLIN D32 PRO v2.0.0 (`lolin_d32_pro`) firmware. Wiring 
 ## 4. Randomness & Identity
 
 - `ConfigStore::fillRandomBytes()` uses `esp_fill_random()`. It is only a true RNG while the radio or the ADC noise
-  source runs, so when WiFi is off (the first-boot `localSecret`) it wraps the call in
+  source runs, so when WiFi is off (the first-boot setup secret) it wraps the call in
   `bootloader_random_enable()/disable()`.
 - `deviceId` = last 3 bytes of the factory eFuse MAC as 6 lowercase hex chars (same scheme as the old ESP8266 chip
   ID). New hardware therefore means a new `deviceId` and a fresh provisioning.

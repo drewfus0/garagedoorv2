@@ -74,4 +74,4 @@ opener:
 - [ ] **OTA with corrupted/mismatched SHA-256 binary:** Aborted cleanly without rebooting.
 - [ ] **OTA with an unsigned or wrongly signed image:** `signature_invalid`, no reboot, still running the old version.
 - [ ] **Touch pad tap (< 3 s):** nothing happens. **Hold 3 s:** LED solid; on release the device reboots unenrolled, rejoins the home WiFi, and also shows `GarageDoor-<deviceId>`. **Hold 10 s:** LED fast blinks; on release it reboots into AP setup mode with no WiFi saved. **Hold > 30 s:** LED off; release does nothing. Relay never pulses.
-- [ ] **Unenrolled on home WiFi:** `/api/v1/setup/secret` returns `403` from the home LAN and the secret from the setup network; enrolling again stops the setup network.
+- [ ] **Unenrolled on home WiFi:** `/api/v1/setup/secret` returns `403` from the home LAN and the setup secret from the setup network; enrolling again stops the setup network, and the old setup secret then gets `401`.

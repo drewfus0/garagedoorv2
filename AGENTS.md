@@ -39,5 +39,6 @@ Project runbooks live in `.agents/skills/` (not auto-loaded by every agent, so r
   when the first may already have reached the device (see `LocalCallResult.Error.outcomeUnknown`).
 - Only `syncRelayOutput()` in `firmware/src/main.cpp` may call `relay_controller_tick()`; it starts the pulse timer
   in the same call that drives the pin.
-- When a change reduces someone's access, the LAN secret of affected devices must be rotated
-  (`rotate_secret`); keep the web (`web/src/users.ts`) and Android (`SecretRotation.kt`) logic in sync.
+- When a change reduces someone's access, send `lan_recheck` to the affected devices so they revoke or
+  downgrade that user's LAN key now; keep the web (`web/src/users.ts`) and Android (`AccessChange.kt`) logic in sync.
+  There is no shared LAN secret any more: enrolled devices only accept per-user keys.

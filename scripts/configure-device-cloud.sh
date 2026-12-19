@@ -5,10 +5,10 @@ set -euo pipefail
 # HMAC-authenticated Local API (/api/v1/device).
 #
 # Usage:
-#   ./scripts/configure-device-cloud.sh <host_or_ip> <local_secret> <device_email> <device_password> [api_key] [db_url]
+#   ./scripts/configure-device-cloud.sh <host_or_ip> <setup_secret> <device_email> <device_password> [api_key] [db_url]
 
 if [[ $# -lt 4 ]]; then
-  echo "Usage: $0 <host_or_ip> <local_secret> <device_email> <device_password> [api_key] [db_url]" >&2
+  echo "Usage: $0 <host_or_ip> <setup_secret> <device_email> <device_password> [api_key] [db_url]" >&2
   exit 1
 fi
 
