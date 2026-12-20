@@ -645,6 +645,90 @@ describe("LAN toggle feed (localToggle)", () => {
   });
 });
 
+describe("Last toggle record (lastToggle)", () => {
+  const ENTRY = { atSec: 1730000700, source: "cloud", uid: TOGGLE_MEMBER_UID };
+  const path = `/devices/${DEVICE_A_ID}/lastToggle`;
+
+  it("the device records cloud and LAN toggles; members with any grant and admins can read it", async () => {
+    const deviceDb = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(set(ref(deviceDb, path), ENTRY));
+    await assertSucceeds(set(ref(deviceDb, path), { atSec: 1730000800, source: "lan", uid: USER_UID, from: "192.168.1.42" }));
+    await assertSucceeds(set(ref(deviceDb, path), { atSec: 1730000900, source: "cloud" }));
+    for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID, USER_UID, STRUCTURED_ADMIN_UID]) {
+      await assertSucceeds(get(ref(testEnv.authenticatedContext(uid).database(), path)));
+    }
+  });
+
+  it("rejects malformed entries, deletion, other devices, and user writes", async () => {
+    const deviceDb = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, source: "button" }));
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, atSec: "now" }));
+    await assertFails(set(ref(deviceDb, path), { source: "cloud" }));
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, uid: "" }));
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, from: "x" }));
+    await assertFails(set(ref(deviceDb, path), { ...ENTRY, extra: 1 }));
+    await assertFails(remove(ref(deviceDb, path)));
+    await assertFails(set(ref(deviceDb, `/devices/${DEVICE_B_ID}/lastToggle`), ENTRY));
+    for (const uid of [TOGGLE_MEMBER_UID, MANAGER_UID, USER_UID]) {
+      await assertFails(set(ref(testEnv.authenticatedContext(uid).database(), path), ENTRY));
+    }
+    for (const uid of [UNAUTHORIZED_UID, DEVICE_B_UID]) {
+      await assertFails(get(ref(testEnv.authenticatedContext(uid).database(), path)));
+    }
+  });
+});
+
+describe("Presence ping (ping / pong)", () => {
+  const pingPath = `/devices/${DEVICE_A_ID}/ping`;
+  const pongPath = `/devices/${DEVICE_A_ID}/pong`;
+  const ping = (uid, extra = {}) => ({ id: "ping-12345678", requestedAtMs: serverTimestamp(), requestedBy: uid, ...extra });
+
+  it("members with any grant and admins can ping; the device can read it", async () => {
+    for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID, USER_UID, STRUCTURED_ADMIN_UID]) {
+      await assertSucceeds(set(ref(testEnv.authenticatedContext(uid).database(), pingPath), ping(uid)));
+    }
+    await assertSucceeds(get(ref(testEnv.authenticatedContext(DEVICE_A_UID).database(), pingPath)));
+  });
+
+  it("rejects pings from outsiders, other devices, for ungranted devices, or with spoofed fields", async () => {
+    await assertFails(set(ref(testEnv.authenticatedContext(UNAUTHORIZED_UID).database(), pingPath), ping(UNAUTHORIZED_UID)));
+    await assertFails(set(ref(testEnv.authenticatedContext(DEVICE_B_UID).database(), pingPath), ping(DEVICE_B_UID)));
+    const member = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertFails(set(ref(member, `/devices/${DEVICE_B_ID}/ping`), ping(TOGGLE_MEMBER_UID)));
+    await assertFails(set(ref(member, pingPath), ping(USER_UID)));
+    await assertFails(set(ref(member, pingPath), ping(TOGGLE_MEMBER_UID, { requestedAtMs: 1730000000000 })));
+    await assertFails(set(ref(member, pingPath), ping(TOGGLE_MEMBER_UID, { id: "short" })));
+    await assertFails(set(ref(member, pingPath), ping(TOGGLE_MEMBER_UID, { action: "toggle" })));
+    await assertFails(remove(ref(member, pingPath)));
+  });
+
+  it("a ping can't be smuggled into the command slot", async () => {
+    const member = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertFails(
+      set(ref(member, `/devices/${DEVICE_A_ID}/command`), {
+        id: "ping-12345678", action: "ping", requestedAtMs: serverTimestamp(), requestedBy: TOGGLE_MEMBER_UID,
+      })
+    );
+  });
+
+  it("only the device writes pong; members with any grant can read it", async () => {
+    const deviceDb = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(set(ref(deviceDb, pongPath), { id: "ping-12345678", atSec: 1730000700 }));
+    await assertFails(set(ref(deviceDb, pongPath), { id: "ping-12345678" }));
+    await assertFails(set(ref(deviceDb, pongPath), { id: "ping-12345678", atSec: 1730000700, extra: true }));
+    await assertFails(remove(ref(deviceDb, pongPath)));
+    await assertFails(set(ref(testEnv.authenticatedContext(DEVICE_B_UID).database(), pongPath), { id: "ping-12345678", atSec: 1 }));
+    for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID, USER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertSucceeds(get(ref(db, pongPath)));
+      await assertFails(set(ref(db, pongPath), { id: "ping-12345678", atSec: 1730000700 }));
+    }
+    for (const uid of [UNAUTHORIZED_UID, DEVICE_B_UID]) {
+      await assertFails(get(ref(testEnv.authenticatedContext(uid).database(), pongPath)));
+    }
+  });
+});
+
 describe("Device enrollment (admin maps a new device account)", () => {
   const NEW_DEVICE_UID = "device-uid-new";
   const NEW_DEVICE_ID = "9cba9d";
