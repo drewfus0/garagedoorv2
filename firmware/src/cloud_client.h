@@ -113,6 +113,9 @@ private:
     String lastPingId_;
     bool pongPending_ = false;
     String pongId_;
+    uint32_t lastPongAtMs_ = 0;
+    bool pongSent_ = false;
+    bool pongReady(uint32_t nowMs) const;
     uint32_t lastHeartbeatMs_ = 0;
     uint32_t bootEpochSec_ = 0;
 

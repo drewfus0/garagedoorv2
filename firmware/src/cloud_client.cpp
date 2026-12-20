@@ -17,6 +17,10 @@ namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L; // Nov 2023
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t REBOOT_DELAY_MS = 1500U;
+// At most one pong per interval: a burst of pings (many viewers, or a buggy client) costs one write.
+// A ping inside the interval is answered when it ends (newest id wins), never dropped, so viewers'
+// 10 s timeout still sees a reply.
+constexpr uint32_t PONG_MIN_INTERVAL_MS = 5000U;
 // Key requests arrive on the device stream; this is only the safety net behind lan_recheck commands
 // and the re-check that runs whenever the stream (re)connects.
 constexpr uint32_t LAN_RECHECK_INTERVAL_MS = 60UL * 60UL * 1000UL;  // every stored key vs Firebase
@@ -517,7 +521,7 @@ void CloudClient::flushPendingWrites() {
         lastTogglePending_ = false;
     }
 
-    if (pongPending_) {
+    if (pongReady(millis())) {
         JsonDocument doc;
         doc["id"] = pongId_;
         doc["atSec"] = currentEpochSec();
@@ -526,6 +530,8 @@ void CloudClient::flushPendingWrites() {
         String path = "/devices/" + store_->config().deviceId + "/pong";
         impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setPong");
         pongPending_ = false;
+        pongSent_ = true;
+        lastPongAtMs_ = millis();
     }
 
     if (metaDirty_) {
@@ -632,6 +638,10 @@ void CloudClient::handlePingJson(const String &payload) {
     lastPingId_ = pingId;
     pongId_ = pingId;
     pongPending_ = true;
+}
+
+bool CloudClient::pongReady(uint32_t nowMs) const {
+    return pongPending_ && (!pongSent_ || (uint32_t)(nowMs - lastPongAtMs_) >= PONG_MIN_INTERVAL_MS);
 }
 
 void CloudClient::loop() {
@@ -744,7 +754,7 @@ void CloudClient::loop() {
     // Flush queued acks/state/meta as soon as the previous batch of writes has finished.
     // Acks are sent right away (no debounce needed now that writes don't interrupt the stream);
     // a newer ack replaces one that is still queued, so rapid taps report the latest outcome.
-    if ((ackPending_ || localTogglePending_ || lastTogglePending_ || pongPending_ || stateDirty_ || metaDirty_) &&
+    if ((ackPending_ || localTogglePending_ || lastTogglePending_ || pongReady(nowMs) || stateDirty_ || metaDirty_) &&
         impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
     }
