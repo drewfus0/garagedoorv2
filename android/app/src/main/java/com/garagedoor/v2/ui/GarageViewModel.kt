@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.garagedoor.v2.BuildConfig
+import com.garagedoor.v2.auth.GoogleSignInErrors
 import com.garagedoor.v2.GarageApp
 import com.garagedoor.v2.data.AccessRequestRecord
 import com.garagedoor.v2.data.CloudSyncState
@@ -250,7 +251,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { state ->
                 state.copy(
                     isSigningIn = false,
-                    authError = result.exceptionOrNull()?.localizedMessage
+                    authError = result.exceptionOrNull()?.let(GoogleSignInErrors::message)
                 )
             }
         }
