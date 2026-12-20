@@ -167,3 +167,19 @@ This writes `~/.garagedoor/rainbowgarage-release.jks` and `~/.garagedoor/android
 ./scripts/bump-android-version.sh [patch|minor|major|X.Y.Z|--code-only]   # bump only
 ```
 The release script refuses to publish unless `versionCode` is higher than the live one. It commits and pushes the version bump, then uploads the APK as a GitHub release (tag `android-vX.Y.Z`, needs an authenticated `gh`). Last, it deploys `/apk/latest.json` (version, SHA-256, download URL) to Hosting. The APK can't go on Hosting itself, because the Spark plan rejects executable files. Signed-in web users see an **Android app** button in the header and a download card with the version and size. The app checks `/apk/latest.json` at launch. When it finds a newer version, it downloads the APK, checks the SHA-256, and installs it through Android's installer. Android asks the user to confirm. The first time, the user also has to allow "install unknown apps" for this app. It falls back to the browser download when the manifest has no checksum or the build type differs. `deploy-web.sh` keeps the live manifest on later web deploys. The repo is public, so anyone can download the APK from GitHub. The button only appears after sign-in, and the app itself still requires sign-in.
+
+#### Google Play build (needed for Android Auto)
+Android Auto only lists Car App Library apps that Google Play installed. Android Auto's "Unknown sources" setting doesn't cover them, and `adb install -i com.android.vending` doesn't work either, because Android Auto checks which app started the install. For the app to show up in the car, install it from Play: the app is on a private **Internal testing** track in Play Console (`com.garagedoor.v2`).
+
+```bash
+./scripts/bump-android-version.sh            # every Play upload needs a new versionCode
+git commit -am "chore(android): release vX.Y.Z" && git push
+cd android && ./gradlew :app:testReleaseUnitTest :app:lintRelease :app:bundlePlay
+# upload android/app/build/outputs/bundle/play/app-play.aab to Internal testing
+```
+
+- `bundlePlay` builds the `play` build type: the release build without the in-app updater (`BuildConfig.SELF_UPDATE = false`) and without `REQUEST_INSTALL_PACKAGES` (removed in `src/play/AndroidManifest.xml`). Play doesn't allow apps to update themselves.
+- Play App Signing uses the existing release key (uploaded once with Play's `pepk` tool), so Play installs, GitHub APKs and Google Sign-In all share one key. If Play ever asks again, choose "Provide a copy of your app signing key", never a Google-generated key.
+- Play requires `targetSdk` 36 or higher for uploads.
+- Don't install a GitHub APK on a phone that has the Play version: it replaces it and the app drops out of Android Auto until Play reinstalls it.
+- If the Play Store says "Can't download" for a new test release, clear the Play Store's cache and retry.

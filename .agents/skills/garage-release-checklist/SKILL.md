@@ -5,7 +5,7 @@ description: >-
   Hosting and RTDB rules deployments, and signed, SHA-256-verified ESP32 OTA firmware
   releases across `firebase/`, `firmware/`, `web/`, and `android/`. Use before
   committing cross-cutting changes, deploying the Web PWA or RTDB rules,
-  releasing a new OTA firmware version, or building Android release APKs.
+  releasing a new OTA firmware version, or building Android release APKs or Play bundles.
 ---
 
 # Cross-Stack Release & Verification Checklist
@@ -81,6 +81,7 @@ Rules changes affect every client and device immediately. Check that the web and
 - `JAVA_HOME` must point at JDK 17 or 21 (see README "Prerequisites" for running it alongside JDK 25).
 - **Debug APK:** `./gradlew :app:assembleDebug` uses `~/.android/debug.keystore`. Each machine's debug keystore SHA-1/SHA-256 must be registered in `rainbowgarage-v2` (`npx -y firebase-tools@16.0.0 apps:android:sha:create`) or Google Sign-In fails on that build.
 - **Release APK:** `./gradlew :app:assembleRelease` signs with the first of: gitignored `android/signing.properties`, `~/.garagedoor/android-signing.properties` (shared between release machines, created once by `scripts/create-android-keystore.sh`), or the `KEYSTORE_FILE` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` env vars. A relative `storeFile` resolves against the properties file's folder. The release key's SHA-1/SHA-256 must be registered in Firebase. Never create a second release key: installed apps can only update from APKs signed with the same key.
+- **Play bundle:** `./gradlew :app:bundlePlay` builds the `play` build type (release minus the in-app updater and `REQUEST_INSTALL_PACKAGES`), signed with the same release key. Play App Signing holds a copy of that key, uploaded with `pepk`, so Play and GitHub builds are interchangeable.
 
 ## 6. Android App Release Procedure
 
@@ -93,3 +94,19 @@ Rules changes affect every client and device immediately. Check that the web and
 3. Check `curl -fsS https://rainbowgarage-v2.web.app/apk/latest.json` shows the new version.
 4. Check the GitHub release exists: `gh release view android-vX.Y.Z`.
 5. Installed apps check `/apk/latest.json` at launch (`update/UpdateChecker.kt`). They download the APK, verify the SHA-256 and install it in-app (`UpdateInstaller.kt`, `PackageInstaller`, with user confirmation). Signed-in web users see the header button and the download card. Only builds from 2.0.2 onward update themselves in-app. Earlier ones fall back to the browser.
+
+## 7. Google Play Internal Testing Release (Android Auto)
+
+Android Auto only lists the app when Google Play installed it, so phones used in the car get updates from the Play Console **Internal testing** track, not GitHub.
+
+1. Pull `main`, then bump: `./scripts/bump-android-version.sh` (Play rejects a reused `versionCode`). Commit and push the bump. Skip this if `release-android.sh --bump` already bumped it for the same release.
+2. Verify and build:
+   ```bash
+   cd android
+   ./gradlew :app:testReleaseUnitTest :app:lintRelease :app:bundlePlay --no-daemon
+   ```
+3. Upload `android/app/build/outputs/bundle/play/app-play.aab` in Play Console: **Test and release → Testing → Internal testing → Create new release**, then **Review and roll out**.
+4. On the phone, update from the Play Store. If it says "Can't download", clear the Play Store cache and retry.
+5. Check that Google Sign-In works and that the app is still in Android Auto's **Customise launcher** list.
+
+Play requires `targetSdk` 36 or higher. Never install a GitHub APK over the Play version on a car phone: the app drops out of Android Auto.
