@@ -64,7 +64,7 @@ For scripted capture with an early-exit marker, use [capture-serial.py](./script
 ```bash
 python .agents/skills/esp32-bench-workflow/scripts/capture-serial.py --list
 python .agents/skills/esp32-bench-workflow/scripts/capture-serial.py \
-  --duration 20 --reset --until "Opened command SSE stream"
+  --duration 20 --reset --until "Opened device SSE stream"
 ```
 - Exit code `0` = marker seen (or no marker requested), `2` = marker not seen before `--duration`, `1` = port error.
 - Use `--reset` only when a clean boot log is needed (it pulses `RTS` with `DTR` released). Without it, opening the port does not reset the board.
@@ -96,7 +96,7 @@ Push Firebase device credentials to the controller over LAN without reflashing:
 
 - `pio test -e native` reports all test cases `PASSED`.
 - `pio run -e lolin_d32_pro` succeeds with no warnings from `src/`.
-- Boot serial log shows `freeHeap`, `NTP synced`, `event (authTask): ready`, and `Opened command SSE stream`.
+- Boot serial log shows `freeHeap`, `NTP synced`, `event (authTask): ready`, and `Opened device SSE stream`.
 - `GET /api/v1/status` returns `200 OK` with `"firebaseConnected":true`, and an unsigned `POST /api/v1/toggle` returns `401 Unauthorized`.
 - The bench checklist in `docs/HARDWARE.md` passes before the board is connected to the opener.
 

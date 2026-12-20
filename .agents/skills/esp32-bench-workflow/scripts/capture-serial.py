@@ -6,7 +6,7 @@ PlatformIO already installs alongside `pio`.
 
 Examples:
   python capture-serial.py --list
-  python capture-serial.py --duration 20 --reset --until "Opened command SSE stream"
+  python capture-serial.py --duration 20 --reset --until "Opened device SSE stream"
   python capture-serial.py --port COM5
 """
 
@@ -39,6 +39,13 @@ def resolve_port(requested):
 
 
 def main() -> int:
+    # Boot ROM output at 74880 baud decodes to junk at 115200; a Windows console (cp1252)
+    # cannot print the replacement characters, so never let stdout encoding crash the capture.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except AttributeError:
+            pass
     parser = argparse.ArgumentParser(description="Capture serial logs from the LOLIN D32 PRO.")
     parser.add_argument("--port", default=None,
                         help="Serial port (e.g. COM5 or /dev/ttyUSB0). Default: auto-detect the single ESP board.")
