@@ -183,3 +183,6 @@ cd android && ./gradlew :app:testReleaseUnitTest :app:lintRelease :app:bundlePla
 - Play requires `targetSdk` 36 or higher for uploads.
 - Don't install a GitHub APK on a phone that has the Play version: it replaces it and the app drops out of Android Auto until Play reinstalls it.
 - If the Play Store says "Can't download" for a new test release, clear the Play Store's cache and retry.
+
+#### Testing Android Auto without a car
+`./scripts/android-auto-dhu.sh` opens Google's Desktop Head Unit, a car screen on your computer driven by the phone over USB. It installs the DHU into the SDK on first run. Before running it, turn on USB debugging, enable Android Auto developer mode (tap **Version** 10 times in Android Auto settings), then choose **⋮ → Start head unit server**. Pass `1080p`, `720p` or `6in` for other screen sizes. The door toggle in it works the real door.
