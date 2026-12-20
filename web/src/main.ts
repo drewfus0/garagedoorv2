@@ -5,12 +5,13 @@ import type { Unsubscribe } from "firebase/database";
 import { formatAuthError, loginWithEmail, loginWithGoogle, logout, subscribeAuth } from "./auth";
 import {
   sendDeviceCommand,
+  newPingId,
   sendDevicePing,
   subscribeDevicesForAccess,
   type DeviceAction,
   type DeviceRecord,
 } from "./devices";
-import { PING_TIMEOUT_MS, PresenceTracker } from "./presence";
+import { PresenceTracker } from "./presence";
 import { projectId } from "./firebase";
 import {
   ADOPTION_WINDOWS,
@@ -321,26 +322,22 @@ function detachDevicesListener(): void {
 }
 
 /**
- * Pings every device whose last ping is due (first load, back in view, then every PING_INTERVAL_MS).
- * Fire-and-forget: a ping has its own RTDB slot, so it never waits on or holds up a toggle.
+ * Pings every device that is due: no ping or pong from anyone within this viewer's randomized interval
+ * (see presence.ts), so viewers share one ping instead of each sending their own. Fire-and-forget: a
+ * ping has its own RTDB slot, so it never waits on or holds up a toggle.
  */
 function pingDueDevices(): void {
   if (!currentUser || document.visibilityState !== "visible" || viewDashboard.hidden) return;
   const uid = currentUser.uid;
   const nowMs = Date.now();
-  let sent = false;
   for (const device of latestDevices) {
     if (!presenceTracker.isDue(device.id, nowMs)) continue;
-    presenceTracker.noteSent(device.id, device.pong?.id, nowMs);
-    sent = true;
-    void sendDevicePing(device.id, uid).catch(() => {
+    const pingId = newPingId();
+    presenceTracker.noteSent(device.id, pingId, nowMs);
+    void sendDevicePing(device.id, uid, pingId).catch(() => {
       // Offline client or no rights: let the heartbeat decide instead of showing a false "offline".
-      presenceTracker.forget(device.id);
+      presenceTracker.forget(device.id, Date.now());
     });
-  }
-  if (sent) {
-    // Re-render once the timeout passes so a silent device flips to Offline without new data.
-    window.setTimeout(() => rerenderDevices(), PING_TIMEOUT_MS + 100);
   }
 }
 
@@ -660,7 +657,7 @@ function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
     onData: (devices) => {
       latestDevices = devices;
       const nowMs = Date.now();
-      for (const d of devices) presenceTracker.observe(d.id, d.pong?.id, nowMs);
+      for (const d of devices) presenceTracker.observe(d.id, d.ping?.id, d.pong?.id, nowMs);
       if (access.isAdmin) {
         void syncDeviceDirectory(
           devices.map((d) => ({ id: d.id, name: d.meta?.name || `Garage ${d.id}` })),
@@ -1206,8 +1203,13 @@ window.setInterval(() => {
   }
 }, 30_000);
 
-// Presence pings: re-ping due devices while the dashboard is in view, and straight away on return.
-window.setInterval(pingDueDevices, 15_000);
+// Presence: every 2 s, ping devices that are due and redraw, so a ping that goes unanswered (ours or
+// anyone's) flips to Offline without waiting for new data. Rendering only patches what changed.
+window.setInterval(() => {
+  if (viewDashboard.hidden || document.visibilityState !== "visible" || latestDevices.length === 0) return;
+  pingDueDevices();
+  rerenderDevices();
+}, 2_000);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") pingDueDevices();
 });

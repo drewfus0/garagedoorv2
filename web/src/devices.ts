@@ -50,6 +50,12 @@ export interface DeviceLastToggle {
   from?: string;
 }
 
+/** The latest presence ping from any viewer (see presence.ts). */
+export interface DevicePing {
+  id?: string;
+  requestedBy?: string;
+}
+
 /** The device's answer to the latest presence ping (see presence.ts). */
 export interface DevicePong {
   id?: string;
@@ -64,6 +70,7 @@ export interface DeviceRecord {
   command?: DeviceCommand;
   localToggle?: DeviceLocalToggle;
   lastToggle?: DeviceLastToggle;
+  ping?: DevicePing;
   pong?: DevicePong;
   accessLevel: DeviceAccessLevel;
 }
@@ -97,6 +104,7 @@ export function subscribeDevicesForAccess(
             command: value?.command,
             localToggle: value?.localToggle,
             lastToggle: value?.lastToggle,
+            ping: value?.ping,
             pong: value?.pong,
             accessLevel: "manage_users" as DeviceAccessLevel,
           }))
@@ -219,6 +227,17 @@ export function subscribeDevicesForAccess(
 
     unsubs.push(
       onValue(
+        ref(db, `/devices/${deviceId}/ping`),
+        (snap) => {
+          const val = (snap.val() as DevicePing | null) ?? undefined;
+          updateField((cur) => ({ ...cur, ping: val }));
+        },
+        handleErr
+      )
+    );
+
+    unsubs.push(
+      onValue(
         ref(db, `/devices/${deviceId}/pong`),
         (snap) => {
           const val = (snap.val() as DevicePong | null) ?? undefined;
@@ -254,15 +273,18 @@ export async function sendDeviceCommand(
 }
 
 /**
- * Presence ping: its own slot next to /command, so it never replaces or delays a toggle. The device
- * answers on /devices/<id>/pong. Returns the ping id.
+ * Presence ping with id `pingId` (from newPingId(), recorded before sending so its echo is known as
+ * ours): its own slot next to /command, so it never replaces or delays a toggle. The device answers
+ * on /devices/<id>/pong.
  */
-export async function sendDevicePing(deviceId: string, userUid: string): Promise<string> {
-  const pingId = crypto.randomUUID();
+export async function sendDevicePing(deviceId: string, userUid: string, pingId: string): Promise<void> {
   await set(ref(db, `/devices/${deviceId}/ping`), {
     id: pingId,
     requestedAtMs: serverTimestamp(),
     requestedBy: userUid,
   });
-  return pingId;
+}
+
+export function newPingId(): string {
+  return crypto.randomUUID();
 }
