@@ -82,6 +82,42 @@ object ToggleActivity {
         return listOfNotNull(cloud, local).maxByOrNull { it.atSec }
     }
 
+    /** The most recent relay pulse, for the "Last toggled" line. */
+    data class LastToggleSummary(
+        val atSec: Long,
+        /** "you", a user's name, "another user", or null when the device didn't record who. */
+        val by: String?,
+        /** "app" or "LAN". */
+        val via: String
+    )
+
+    /**
+     * The device's `lastToggle` record, or on firmware that doesn't write one yet, the newest of
+     * `commandAck` "executed" and `localToggle`. Port of lastToggleSummary() in web/src/toggleActivity.ts.
+     */
+    fun lastToggleSummary(
+        device: GarageDevice,
+        myUid: String?,
+        userNames: Map<String, String> = emptyMap()
+    ): LastToggleSummary? {
+        fun name(uid: String?): String? = when {
+            uid.isNullOrEmpty() -> null
+            uid == myUid -> "you"
+            else -> userNames[uid] ?: "another user"
+        }
+        device.lastToggle?.takeIf { it.atSec > 0 }?.let { lt ->
+            return LastToggleSummary(lt.atSec, name(lt.uid), if (lt.source == "lan") "LAN" else "app")
+        }
+        val cloud = if (device.lastAckStatus == "executed" && device.lastAckAtSec != null) {
+            val by = if (device.lastCommandId == device.lastAckId) device.lastCommandBy else null
+            LastToggleSummary(device.lastAckAtSec, name(by), "app")
+        } else null
+        val local = device.localToggle?.takeIf { it.status == "executed" }?.let {
+            LastToggleSummary(it.atSec, null, "LAN")
+        }
+        return listOfNotNull(cloud, local).maxByOrNull { it.atSec }
+    }
+
     /** True when [event] happened "just now", so opening the app doesn't flash an old toggle. */
     fun isFresh(event: ToggleEvent, nowMs: Long = System.currentTimeMillis()): Boolean =
         abs(nowMs / 1000L - event.atSec) <= FRESH_WINDOW_SEC

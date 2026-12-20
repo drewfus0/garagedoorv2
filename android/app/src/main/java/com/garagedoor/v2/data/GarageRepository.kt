@@ -129,7 +129,10 @@ class GarageRepository(
                     lastAckId = cloud?.lastAckId,
                     lastCommandId = cloud?.lastCommandId,
                     lastCommandBy = cloud?.lastCommandBy,
-                    localToggle = cloud?.localToggle
+                    localToggle = cloud?.localToggle,
+                    lastToggle = cloud?.lastToggle,
+                    pongId = cloud?.pongId,
+                    inCloud = cloud != null
                 )
             }.sortedBy { it.name.lowercase() }
 

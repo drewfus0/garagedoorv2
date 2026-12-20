@@ -13,6 +13,7 @@ import com.garagedoor.v2.data.ControlRoute
 import com.garagedoor.v2.data.DeviceAccessLevel
 import com.garagedoor.v2.data.DeviceAction
 import com.garagedoor.v2.data.DeviceDirectoryEntry
+import com.garagedoor.v2.data.DevicePresence
 import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.data.AccessChange
 import com.garagedoor.v2.data.SelfAccessState
@@ -60,7 +61,9 @@ data class GarageUiState(
     val scannedWifiNetworks: List<ScannedWifiNetworkDto> = emptyList(),
     val isConfigBusy: Boolean = false,
     /** Latest published firmware per OTA board, for the "update available" hint. */
-    val latestFirmwareByBoard: Map<String, String?> = emptyMap()
+    val latestFirmwareByBoard: Map<String, String?> = emptyMap(),
+    /** Ping-based presence per device id (see DevicePresence); absent means the heartbeat decides. */
+    val presenceByDevice: Map<String, DevicePresence.Presence> = emptyMap()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -74,6 +77,8 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<GarageUiState> = _uiState.asStateFlow()
 
     private val retryTrigger = MutableStateFlow(0)
+
+    private val presence = DevicePresence()
 
     private val firmwareChecker = FirmwareManifestChecker(BuildConfig.OTA_BASE_URL)
     private var firmwareCheckJob: Job? = null
@@ -143,6 +148,9 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
             }
             repo.observeMergedDevices(cloudFlow).collect { (cloudState, devices) ->
                 _uiState.update { it.copy(cloudState = cloudState, devices = devices) }
+                val nowMs = System.currentTimeMillis()
+                for (d in devices) presence.observe(d.id, d.pongId, nowMs)
+                refreshPresence(nowMs)
                 refreshLatestFirmware(devices)
                 if (cloudState is CloudSyncState.Connected) requestMissingLanKeys(cloudState.devices)
                 val isAdmin = (_uiState.value.selfAccess as? SelfAccessState.Allowed)?.access?.isAdmin == true
@@ -179,6 +187,41 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
             }.collect { reqs ->
                 _uiState.update { it.copy(accessRequests = reqs) }
             }
+        }
+    }
+
+    /**
+     * Called every few seconds while the dashboard is in the foreground: pings each cloud device whose
+     * last ping is due, then refreshes presence (so a silent device flips to Offline after the timeout).
+     * Fire-and-forget: a ping has its own RTDB slot, so it never waits on or holds up a toggle.
+     */
+    fun presenceTick() {
+        val state = _uiState.value
+        val nowMs = System.currentTimeMillis()
+        if (state.user == null || state.offlineLanMode) {
+            if (state.presenceByDevice.isNotEmpty()) {
+                presence.clear()
+                _uiState.update { it.copy(presenceByDevice = emptyMap()) }
+            }
+            return
+        }
+        for (device in state.devices) {
+            if (!device.inCloud || !presence.isDue(device.id, nowMs)) continue
+            presence.noteSent(device.id, device.pongId, nowMs)
+            viewModelScope.launch {
+                // No rights or no connection: let the heartbeat decide rather than show a false "offline".
+                firebaseSource.sendPing(device.id).onFailure { presence.forget(device.id) }
+            }
+        }
+        refreshPresence(nowMs)
+    }
+
+    private fun refreshPresence(nowMs: Long) {
+        _uiState.update { state ->
+            val map = state.devices.filter { it.inCloud }.associate { d ->
+                d.id to presence.presence(d.id, d.isOnline(nowMs / 1000L), d.pongId != null, nowMs)
+            }
+            if (map == state.presenceByDevice) state else state.copy(presenceByDevice = map)
         }
     }
 

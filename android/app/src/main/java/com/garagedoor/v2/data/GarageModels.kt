@@ -97,6 +97,15 @@ data class LocalToggleRecord(
     val atSec: Long
 )
 
+/** `/devices/{id}/lastToggle`: the latest relay pulse that really happened, from either path. */
+data class LastToggleRecord(
+    val atSec: Long,
+    /** "cloud" or "lan". */
+    val source: String,
+    val uid: String? = null,
+    val from: String? = null
+)
+
 data class CloudDeviceSnapshot(
     val id: String,
     val name: String? = null,
@@ -114,6 +123,9 @@ data class CloudDeviceSnapshot(
     val lastCommandId: String? = null,
     val lastCommandBy: String? = null,
     val localToggle: LocalToggleRecord? = null,
+    val lastToggle: LastToggleRecord? = null,
+    /** `/devices/{id}/pong/id`: the device's answer to the latest presence ping (see DevicePresence). */
+    val pongId: String? = null,
     /** This user's per-device LAN key from /devices/<id>/lanKeys/<uid>, encoded by [com.garagedoor.v2.local.LanCredential]. */
     val lanUserKey: String? = null,
     val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
@@ -140,7 +152,11 @@ data class GarageDevice(
     val lastAckId: String? = null,
     val lastCommandId: String? = null,
     val lastCommandBy: String? = null,
-    val localToggle: LocalToggleRecord? = null
+    val localToggle: LocalToggleRecord? = null,
+    val lastToggle: LastToggleRecord? = null,
+    val pongId: String? = null,
+    /** Known to Firebase (not only seen on the LAN), so it can be pinged. */
+    val inCloud: Boolean = false
 ) {
     /** What LAN requests are signed with: the user's own key, once the device issued one. */
     val lanCredential: String? get() = lanUserKey?.takeIf { it.isNotBlank() }

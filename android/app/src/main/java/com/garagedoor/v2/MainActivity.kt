@@ -150,7 +150,8 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 onSignOut = {
                     if (state.offlineLanMode) vm.exitOfflineLanMode() else vm.signOut()
                 },
-                onDismissStatus = vm::clearStatusMessage
+                onDismissStatus = vm::clearStatusMessage,
+                onPresenceTick = vm::presenceTick
             )
         }
     }

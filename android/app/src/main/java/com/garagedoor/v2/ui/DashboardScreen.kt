@@ -44,6 +44,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +64,7 @@ import com.garagedoor.v2.data.DoorState
 import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.data.SelfAccessState
 import com.garagedoor.v2.data.ToggleActivity
+import com.garagedoor.v2.data.DevicePresence
 import com.garagedoor.v2.data.ToggleEvent
 import com.garagedoor.v2.update.FirmwareVersions
 
@@ -76,9 +80,22 @@ fun DashboardScreen(
     onRequestDoorAccess: (String, String, String?, DeviceAccessLevel?) -> Unit,
     onCancelOwnRequest: () -> Unit,
     onSignOut: () -> Unit,
-    onDismissStatus: () -> Unit
+    onDismissStatus: () -> Unit,
+    onPresenceTick: () -> Unit = {}
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    // Presence pings and the "Last toggled" clock, only while the dashboard is in the foreground.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000L) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                onPresenceTick()
+                nowSec = System.currentTimeMillis() / 1000L
+                delay(5_000L)
+            }
+        }
+    }
     var pendingConfirm by remember { mutableStateOf<Pair<GarageDevice, DeviceAction>?>(null) }
     var showRequestDoorDialog by remember { mutableStateOf(false) }
     // Newer published firmware a device would install on an OTA check, for users who can start one.
@@ -337,6 +354,9 @@ fun DashboardScreen(
                     DeviceCard(
                         device = device,
                         recentToggle = recentToggle,
+                        presence = state.presenceByDevice[device.id],
+                        lastToggle = ToggleActivity.lastToggleSummary(device, state.user?.uid, userNames),
+                        nowSec = nowSec,
                         firmwareUpdate = firmwareUpdateFor(device),
                         coolingDown = coolingDown,
                         offlineLanMode = state.offlineLanMode,
@@ -358,6 +378,9 @@ fun DashboardScreen(
 private fun DeviceCard(
     device: GarageDevice,
     recentToggle: ToggleEvent?,
+    presence: DevicePresence.Presence?,
+    lastToggle: ToggleActivity.LastToggleSummary?,
+    nowSec: Long,
     firmwareUpdate: String?,
     coolingDown: Boolean,
     offlineLanMode: Boolean,
@@ -416,7 +439,12 @@ private fun DeviceCard(
                 )
                 AssistChip(
                     onClick = {},
-                    label = { Text(if (device.isOnline()) "Online" else "Offline") }
+                    label = {
+                        // Seen on the LAN right now beats any cloud signal; otherwise the latest ping decides.
+                        val online = device.lanEndpoint != null || (presence?.online ?: device.isOnline())
+                        val checking = device.lanEndpoint == null && presence?.checking == true
+                        Text((if (online) "Online" else "Offline") + (if (checking) " …" else ""))
+                    }
                 )
                 val wifiLabel = when {
                     !device.ssid.isNullOrBlank() && device.rssi != null -> "${device.ssid} (${device.rssi} dBm)"
@@ -463,6 +491,16 @@ private fun DeviceCard(
             }
 
             RecentToggleBanner(device.id, recentToggle)
+
+            lastToggle?.let { lt ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Last toggled ${formatAgo(lt.atSec, nowSec)}" +
+                        (lt.by?.let { " by $it" } ?: "") + " via ${lt.via}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             device.ip?.let { ip ->
                 Spacer(modifier = Modifier.height(8.dp))
@@ -557,5 +595,16 @@ private fun RecentToggleBanner(deviceId: String, event: ToggleEvent?) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
         )
+    }
+}
+
+/** "45s ago", "12m ago", "3h ago", "2d ago" (device clock; never negative). */
+internal fun formatAgo(atSec: Long, nowSec: Long): String {
+    val age = (nowSec - atSec).coerceAtLeast(0L)
+    return when {
+        age < 60L -> "${age}s ago"
+        age < 3_600L -> "${age / 60L}m ago"
+        age < 2L * 86_400L -> "${age / 3_600L}h ago"
+        else -> "${age / 86_400L}d ago"
     }
 }

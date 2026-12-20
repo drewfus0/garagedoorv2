@@ -16,7 +16,8 @@ class ToggleActivityTest {
         ackAtSec: Long? = null,
         commandId: String? = null,
         commandBy: String? = null,
-        local: LocalToggleRecord? = null
+        local: LocalToggleRecord? = null,
+        last: LastToggleRecord? = null
     ) = GarageDevice(
         id = "9cba9d",
         name = "Garage",
@@ -31,7 +32,8 @@ class ToggleActivityTest {
         lastAckId = ackId,
         lastCommandId = commandId,
         lastCommandBy = commandBy,
-        localToggle = local
+        localToggle = local,
+        lastToggle = last
     )
 
     @Test
@@ -87,5 +89,22 @@ class ToggleActivityTest {
         val e = ToggleEvent("k", atSec = 1000, source = ToggleSource.LOCAL)
         assertTrue(ToggleActivity.isFresh(e, nowMs = 1_010_000L))
         assertFalse(ToggleActivity.isFresh(e, nowMs = 1_016_000L))
+    }
+
+    @Test
+    fun lastToggleSummaryPrefersTheDeviceRecord() {
+        val names = mapOf(other to "Anna")
+        val d = device("executed", "c1", 2000, "c1", me, last = LastToggleRecord(1000, "lan", other, "192.168.1.9"))
+        assertEquals(ToggleActivity.LastToggleSummary(1000, "Anna", "LAN"), ToggleActivity.lastToggleSummary(d, me, names))
+        val mine = device(last = LastToggleRecord(3000, "cloud", me))
+        assertEquals(ToggleActivity.LastToggleSummary(3000, "you", "app"), ToggleActivity.lastToggleSummary(mine, me))
+    }
+
+    @Test
+    fun lastToggleSummaryFallsBackOnOlderFirmware() {
+        val d = device("executed", "c1", 2000, "c1", me, LocalToggleRecord("executed", "192.168.1.9", 1500))
+        assertEquals(ToggleActivity.LastToggleSummary(2000, "you", "app"), ToggleActivity.lastToggleSummary(d, me))
+        assertNull(ToggleActivity.lastToggleSummary(device(), me))
+        assertNull(ToggleActivity.lastToggleSummary(device("lan_rechecked", "c2", 9), me))
     }
 }

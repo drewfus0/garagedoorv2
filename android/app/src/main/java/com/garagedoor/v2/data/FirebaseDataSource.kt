@@ -30,6 +30,12 @@ interface CloudGarageApi {
         existing: List<DeviceDirectoryEntry>
     ): Result<Unit>
     suspend fun sendCommand(deviceId: String, action: DeviceAction): Result<String>
+    /**
+     * Presence ping: `/devices/<id>/ping`, a slot of its own next to `command`, so it never replaces
+     * or delays a toggle. The device answers on `/devices/<id>/pong`.
+     */
+    suspend fun sendPing(deviceId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("ping not supported"))
     /** Asks the device for this user's LAN key (it checks the grant, then publishes the key). */
     suspend fun requestLanKey(deviceId: String): Result<Unit>
     suspend fun submitAccessRequest(
@@ -268,6 +274,8 @@ class FirebaseDataSource(
                                 lastCommandId = command.child("id").getValue(String::class.java),
                                 lastCommandBy = command.child("requestedBy").getValue(String::class.java),
                                 localToggle = parseLocalToggle(child.child("localToggle")),
+                                lastToggle = parseLastToggle(child.child("lastToggle")),
+                                pongId = child.child("pong").child("id").getValue(String::class.java),
                                 lanUserKey = myUid?.let { encodeLanKey(it, child.child("lanKeys").child(it)) },
                                 accessLevel = DeviceAccessLevel.MANAGE_USERS
                             )
@@ -372,6 +380,14 @@ class FirebaseDataSource(
                     updateSnapshot(deviceId, level) { cur -> cur.copy(localToggle = parseLocalToggle(lt)) }
                 }
 
+                listenSubnode(baseRef.child("lastToggle")) { lt ->
+                    updateSnapshot(deviceId, level) { cur -> cur.copy(lastToggle = parseLastToggle(lt)) }
+                }
+
+                listenSubnode(baseRef.child("pong")) { pong ->
+                    updateSnapshot(deviceId, level) { cur -> cur.copy(pongId = pong.child("id").getValue(String::class.java)) }
+                }
+
                 if (myUid != null) {
                     // Errors are ignored here: an unreadable key only means no LAN key, never no device.
                     val keyRef = baseRef.child("lanKeys").child(myUid)
@@ -444,6 +460,17 @@ class FirebaseDataSource(
         }
         reqsRef.addValueEventListener(listener)
         awaitClose { reqsRef.removeEventListener(listener) }
+    }
+
+    override suspend fun sendPing(deviceId: String): Result<Unit> = runCatching {
+        val uid = auth.currentUser?.uid ?: throw IllegalStateException("Not signed in to Firebase")
+        database.getReference("devices").child(deviceId).child("ping").setValue(
+            mapOf(
+                "id" to UUID.randomUUID().toString(),
+                "requestedAtMs" to ServerValue.TIMESTAMP,
+                "requestedBy" to uid
+            )
+        ).await()
     }
 
     override suspend fun requestLanKey(deviceId: String): Result<Unit> = runCatching {
@@ -690,5 +717,16 @@ class FirebaseDataSource(
         val from = snap.child("from").getValue(String::class.java) ?: return null
         val atSec = snap.child("atSec").getValue(Long::class.java) ?: return null
         return LocalToggleRecord(status = status, from = from, atSec = atSec)
+    }
+
+    private fun parseLastToggle(snap: DataSnapshot): LastToggleRecord? {
+        val atSec = snap.child("atSec").getValue(Long::class.java) ?: return null
+        val source = snap.child("source").getValue(String::class.java) ?: return null
+        return LastToggleRecord(
+            atSec = atSec,
+            source = source,
+            uid = snap.child("uid").getValue(String::class.java),
+            from = snap.child("from").getValue(String::class.java)
+        )
     }
 }
