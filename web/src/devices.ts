@@ -42,6 +42,20 @@ export interface DeviceLocalToggle {
   atSec?: number;
 }
 
+/** Latest relay pulse that really happened, from either path (written by the device). */
+export interface DeviceLastToggle {
+  atSec?: number;
+  source?: "cloud" | "lan";
+  uid?: string;
+  from?: string;
+}
+
+/** The device's answer to the latest presence ping (see presence.ts). */
+export interface DevicePong {
+  id?: string;
+  atSec?: number;
+}
+
 export interface DeviceRecord {
   id: string;
   meta?: DeviceMeta;
@@ -49,6 +63,8 @@ export interface DeviceRecord {
   commandAck?: DeviceCommandAck;
   command?: DeviceCommand;
   localToggle?: DeviceLocalToggle;
+  lastToggle?: DeviceLastToggle;
+  pong?: DevicePong;
   accessLevel: DeviceAccessLevel;
 }
 
@@ -80,6 +96,8 @@ export function subscribeDevicesForAccess(
             commandAck: value?.commandAck,
             command: value?.command,
             localToggle: value?.localToggle,
+            lastToggle: value?.lastToggle,
+            pong: value?.pong,
             accessLevel: "manage_users" as DeviceAccessLevel,
           }))
           .sort((a, b) => (a.meta?.name || a.id).localeCompare(b.meta?.name || b.id));
@@ -187,6 +205,28 @@ export function subscribeDevicesForAccess(
         handleErr
       )
     );
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/lastToggle`),
+        (snap) => {
+          const val = (snap.val() as DeviceLastToggle | null) ?? undefined;
+          updateField((cur) => ({ ...cur, lastToggle: val }));
+        },
+        handleErr
+      )
+    );
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/pong`),
+        (snap) => {
+          const val = (snap.val() as DevicePong | null) ?? undefined;
+          updateField((cur) => ({ ...cur, pong: val }));
+        },
+        handleErr
+      )
+    );
   }
 
   return () => {
@@ -211,4 +251,18 @@ export async function sendDeviceCommand(
     requestedBy: userUid,
   });
   return commandId;
+}
+
+/**
+ * Presence ping: its own slot next to /command, so it never replaces or delays a toggle. The device
+ * answers on /devices/<id>/pong. Returns the ping id.
+ */
+export async function sendDevicePing(deviceId: string, userUid: string): Promise<string> {
+  const pingId = crypto.randomUUID();
+  await set(ref(db, `/devices/${deviceId}/ping`), {
+    id: pingId,
+    requestedAtMs: serverTimestamp(),
+    requestedBy: userUid,
+  });
+  return pingId;
 }

@@ -1,5 +1,6 @@
 import type { DeviceAction, DeviceRecord } from "./devices";
-import { isFreshToggle, latestToggle, TOGGLE_STATUS_SHOW_MS } from "./toggleActivity";
+import { isFreshToggle, lastToggleSummary, latestToggle, TOGGLE_STATUS_SHOW_MS } from "./toggleActivity";
+import type { Presence } from "./presence";
 import { availableFirmwareUpdate, DEFAULT_OTA_BOARD } from "./firmwareUpdates";
 import {
   canManageUsersLevel,
@@ -41,27 +42,27 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function formatUpdated(updatedAtSec?: number): { label: string; isOnline: boolean } {
-  if (!updatedAtSec || updatedAtSec <= 0) {
-    return { label: "Never", isOnline: false };
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  const ageSec = Math.max(0, nowSec - updatedAtSec);
-  const isOnline = ageSec <= ONLINE_THRESHOLD_SEC;
-
+function formatAgo(atSec: number): string {
+  const ageSec = Math.max(0, Math.floor(Date.now() / 1000) - atSec);
   let rel: string;
   if (ageSec < 60) {
     rel = `${ageSec}s ago`;
   } else if (ageSec < 3600) {
     rel = `${Math.floor(ageSec / 60)}m ago`;
-  } else {
+  } else if (ageSec < 2 * 86400) {
     rel = `${Math.floor(ageSec / 3600)}h ago`;
+  } else {
+    rel = `${Math.floor(ageSec / 86400)}d ago`;
   }
+  return `${rel} (${timeFormatter.format(new Date(atSec * 1000))})`;
+}
 
-  return {
-    label: `${rel} (${timeFormatter.format(new Date(updatedAtSec * 1000))})`,
-    isOnline,
-  };
+function formatUpdated(updatedAtSec?: number): { label: string; isOnline: boolean } {
+  if (!updatedAtSec || updatedAtSec <= 0) {
+    return { label: "Never", isOnline: false };
+  }
+  const ageSec = Math.max(0, Math.floor(Date.now() / 1000) - updatedAtSec);
+  return { label: formatAgo(updatedAtSec), isOnline: ageSec <= ONLINE_THRESHOLD_SEC };
 }
 
 function doorBadgeInfo(door?: string): { cls: string; text: string; cue: string } {
@@ -87,6 +88,7 @@ interface DeviceCardHandle {
   shownToggleKeys: Set<string>;
   toggleStatusTimer: number | undefined;
   lastSeenDd: HTMLElement;
+  lastToggleDd: HTMLElement;
   firmwareDd: HTMLElement;
   ipDd: HTMLElement;
   rssiDd: HTMLElement;
@@ -124,6 +126,7 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
 
   const dl = el("dl", "meta-list");
   const lastSeenDd = el("dd", undefined, "—");
+  const lastToggleDd = el("dd", undefined, "—");
   const firmwareDd = el("dd", undefined, "—");
   const ipDd = el("dd", undefined, "—");
   const rssiDd = el("dd", undefined, "—");
@@ -134,6 +137,8 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   dl.append(
     el("dt", undefined, "Last seen"),
     lastSeenDd,
+    el("dt", undefined, "Last toggled"),
+    lastToggleDd,
     el("dt", undefined, "Firmware"),
     firmwareDd,
     el("dt", undefined, "Local IP"),
@@ -174,6 +179,7 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
     shownToggleKeys: new Set<string>(),
     toggleStatusTimer: undefined,
     lastSeenDd,
+    lastToggleDd,
     firmwareDd,
     ipDd,
     rssiDd,
@@ -213,6 +219,8 @@ export interface ToggleStatusContext {
   myUid: string | undefined;
   /** uid -> name, for viewers allowed to list users (admins, managers). */
   userNames: Map<string, string>;
+  /** Ping-based presence (presence.ts); without it the heartbeat alone decides. */
+  presence?: (device: DeviceRecord, heartbeatOnline: boolean) => Presence;
 }
 
 /** Shows who toggled the door for TOGGLE_STATUS_SHOW_MS after each new, just-now successful toggle. */
@@ -247,8 +255,21 @@ function patchDeviceCard(
   }
 
   const updated = formatUpdated(device.state?.updatedAtSec);
-  const presenceCls = `presence-badge ${updated.isOnline ? "presence-online" : "presence-offline"}`;
-  const presenceText = updated.isOnline ? "Online" : "Offline";
+  const presence = toggleCtx.presence?.(device, updated.isOnline) ?? {
+    online: updated.isOnline,
+    checking: false,
+    source: "heartbeat" as const,
+  };
+  const presenceCls = `presence-badge ${presence.online ? "presence-online" : "presence-offline"}`;
+  const presenceText = (presence.online ? "Online" : "Offline") + (presence.checking ? " …" : "");
+  const presenceTitle = presence.checking
+    ? "Checking (ping sent)"
+    : presence.source === "ping"
+      ? presence.online
+        ? "Answered the latest ping"
+        : "No answer to the latest ping"
+      : "From the 5-minute heartbeat";
+  if (handle.presenceEl.title !== presenceTitle) handle.presenceEl.title = presenceTitle;
   if (handle.presenceEl.className !== presenceCls) {
     handle.presenceEl.className = presenceCls;
   }
@@ -279,6 +300,9 @@ function patchDeviceCard(
   const rssiPart = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : undefined;
   const wifi = ssid && rssiPart ? `${ssid} (${rssiPart})` : (ssid ?? rssiPart ?? "—");
   if (handle.lastSeenDd.textContent !== updated.label) handle.lastSeenDd.textContent = updated.label;
+  const lt = lastToggleSummary(device, toggleCtx.myUid, toggleCtx.userNames);
+  const ltText = lt ? `${formatAgo(lt.atSec)}${lt.by ? ` by ${lt.by}` : ""} via ${lt.via}` : "—";
+  if (handle.lastToggleDd.textContent !== ltText) handle.lastToggleDd.textContent = ltText;
   if (handle.firmwareDd.textContent !== fw) handle.firmwareDd.textContent = fw;
   if (handle.ipDd.textContent !== ip) handle.ipDd.textContent = ip;
   if (handle.rssiDd.textContent !== wifi) handle.rssiDd.textContent = wifi;
