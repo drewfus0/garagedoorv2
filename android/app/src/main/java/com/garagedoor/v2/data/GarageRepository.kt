@@ -131,6 +131,7 @@ class GarageRepository(
                     lastCommandBy = cloud?.lastCommandBy,
                     localToggle = cloud?.localToggle,
                     lastToggle = cloud?.lastToggle,
+                    pingId = cloud?.pingId,
                     pongId = cloud?.pongId,
                     inCloud = cloud != null
                 )

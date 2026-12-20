@@ -92,7 +92,7 @@ fun DashboardScreen(
             while (true) {
                 onPresenceTick()
                 nowSec = System.currentTimeMillis() / 1000L
-                delay(5_000L)
+                delay(2_000L)
             }
         }
     }

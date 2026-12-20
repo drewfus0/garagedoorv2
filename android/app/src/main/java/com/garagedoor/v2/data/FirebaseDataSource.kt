@@ -34,7 +34,7 @@ interface CloudGarageApi {
      * Presence ping: `/devices/<id>/ping`, a slot of its own next to `command`, so it never replaces
      * or delays a toggle. The device answers on `/devices/<id>/pong`.
      */
-    suspend fun sendPing(deviceId: String): Result<Unit> =
+    suspend fun sendPing(deviceId: String, pingId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("ping not supported"))
     /** Asks the device for this user's LAN key (it checks the grant, then publishes the key). */
     suspend fun requestLanKey(deviceId: String): Result<Unit>
@@ -275,6 +275,7 @@ class FirebaseDataSource(
                                 lastCommandBy = command.child("requestedBy").getValue(String::class.java),
                                 localToggle = parseLocalToggle(child.child("localToggle")),
                                 lastToggle = parseLastToggle(child.child("lastToggle")),
+                                pingId = child.child("ping").child("id").getValue(String::class.java),
                                 pongId = child.child("pong").child("id").getValue(String::class.java),
                                 lanUserKey = myUid?.let { encodeLanKey(it, child.child("lanKeys").child(it)) },
                                 accessLevel = DeviceAccessLevel.MANAGE_USERS
@@ -384,6 +385,10 @@ class FirebaseDataSource(
                     updateSnapshot(deviceId, level) { cur -> cur.copy(lastToggle = parseLastToggle(lt)) }
                 }
 
+                listenSubnode(baseRef.child("ping")) { ping ->
+                    updateSnapshot(deviceId, level) { cur -> cur.copy(pingId = ping.child("id").getValue(String::class.java)) }
+                }
+
                 listenSubnode(baseRef.child("pong")) { pong ->
                     updateSnapshot(deviceId, level) { cur -> cur.copy(pongId = pong.child("id").getValue(String::class.java)) }
                 }
@@ -462,11 +467,11 @@ class FirebaseDataSource(
         awaitClose { reqsRef.removeEventListener(listener) }
     }
 
-    override suspend fun sendPing(deviceId: String): Result<Unit> = runCatching {
+    override suspend fun sendPing(deviceId: String, pingId: String): Result<Unit> = runCatching {
         val uid = auth.currentUser?.uid ?: throw IllegalStateException("Not signed in to Firebase")
         database.getReference("devices").child(deviceId).child("ping").setValue(
             mapOf(
-                "id" to UUID.randomUUID().toString(),
+                "id" to pingId,
                 "requestedAtMs" to ServerValue.TIMESTAMP,
                 "requestedBy" to uid
             )

@@ -124,7 +124,9 @@ data class CloudDeviceSnapshot(
     val lastCommandBy: String? = null,
     val localToggle: LocalToggleRecord? = null,
     val lastToggle: LastToggleRecord? = null,
-    /** `/devices/{id}/pong/id`: the device's answer to the latest presence ping (see DevicePresence). */
+    /** `/devices/{id}/ping/id`: the latest presence ping from any viewer (see DevicePresence). */
+    val pingId: String? = null,
+    /** `/devices/{id}/pong/id`: the device's answer to the latest presence ping. */
     val pongId: String? = null,
     /** This user's per-device LAN key from /devices/<id>/lanKeys/<uid>, encoded by [com.garagedoor.v2.local.LanCredential]. */
     val lanUserKey: String? = null,
@@ -154,6 +156,7 @@ data class GarageDevice(
     val lastCommandBy: String? = null,
     val localToggle: LocalToggleRecord? = null,
     val lastToggle: LastToggleRecord? = null,
+    val pingId: String? = null,
     val pongId: String? = null,
     /** Known to Firebase (not only seen on the LAN), so it can be pinged. */
     val inCloud: Boolean = false

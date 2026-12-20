@@ -27,6 +27,7 @@ import com.garagedoor.v2.local.ScannedWifiNetworkDto
 import com.garagedoor.v2.update.FirmwareManifestChecker
 import com.garagedoor.v2.update.FirmwareVersions
 import com.google.firebase.auth.FirebaseUser
+import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -150,7 +151,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
             repo.observeMergedDevices(cloudFlow).collect { (cloudState, devices) ->
                 _uiState.update { it.copy(cloudState = cloudState, devices = devices) }
                 val nowMs = System.currentTimeMillis()
-                for (d in devices) presence.observe(d.id, d.pongId, nowMs)
+                for (d in devices) presence.observe(d.id, d.pingId, d.pongId, nowMs)
                 refreshPresence(nowMs)
                 refreshLatestFirmware(devices)
                 if (cloudState is CloudSyncState.Connected) requestMissingLanKeys(cloudState.devices)
@@ -192,9 +193,10 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Called every few seconds while the dashboard is in the foreground: pings each cloud device whose
-     * last ping is due, then refreshes presence (so a silent device flips to Offline after the timeout).
-     * Fire-and-forget: a ping has its own RTDB slot, so it never waits on or holds up a toggle.
+     * Called every 2 s while the dashboard is in the foreground: pings each cloud device that is due (no
+     * ping or pong from anyone within this viewer's randomized interval, so viewers share one ping), then
+     * refreshes presence so an unanswered ping (ours or anyone's) flips to Offline. Fire-and-forget: a
+     * ping has its own RTDB slot, so it never waits on or holds up a toggle.
      */
     fun presenceTick() {
         val state = _uiState.value
@@ -208,10 +210,12 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         }
         for (device in state.devices) {
             if (!device.inCloud || !presence.isDue(device.id, nowMs)) continue
-            presence.noteSent(device.id, device.pongId, nowMs)
+            val pingId = UUID.randomUUID().toString()
+            presence.noteSent(device.id, pingId, nowMs)
             viewModelScope.launch {
                 // No rights or no connection: let the heartbeat decide rather than show a false "offline".
-                firebaseSource.sendPing(device.id).onFailure { presence.forget(device.id) }
+                firebaseSource.sendPing(device.id, pingId)
+                    .onFailure { presence.forget(device.id, System.currentTimeMillis()) }
             }
         }
         refreshPresence(nowMs)
