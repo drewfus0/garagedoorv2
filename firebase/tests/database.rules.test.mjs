@@ -683,11 +683,18 @@ describe("Presence ping (ping / pong)", () => {
   const pongPath = `/devices/${DEVICE_A_ID}/pong`;
   const ping = (uid, extra = {}) => ({ id: "ping-12345678", requestedAtMs: serverTimestamp(), requestedBy: uid, ...extra });
 
-  it("members with any grant and admins can ping; the device can read it", async () => {
+  it("members with any grant and admins can ping and see others' pings; the device can read it", async () => {
     for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID, USER_UID, STRUCTURED_ADMIN_UID]) {
-      await assertSucceeds(set(ref(testEnv.authenticatedContext(uid).database(), pingPath), ping(uid)));
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertSucceeds(set(ref(db, pingPath), ping(uid)));
+      // Viewers share pings (suppression), so each must see everyone's.
+      await assertSucceeds(get(ref(db, pingPath)));
     }
     await assertSucceeds(get(ref(testEnv.authenticatedContext(DEVICE_A_UID).database(), pingPath)));
+    for (const uid of [UNAUTHORIZED_UID, DEVICE_B_UID]) {
+      await assertFails(get(ref(testEnv.authenticatedContext(uid).database(), pingPath)));
+    }
+    await assertFails(get(ref(testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database(), `/devices/${DEVICE_B_ID}/ping`)));
   });
 
   it("rejects pings from outsiders, other devices, for ungranted devices, or with spoofed fields", async () => {
