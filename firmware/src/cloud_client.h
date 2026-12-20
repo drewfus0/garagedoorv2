@@ -65,6 +65,9 @@ private:
     void publishCommandAck(const String &cmdId, const char *status);
     void publishLocalToggle();
     void handleCommandJson(const String &payload);
+    void handlePingJson(const String &payload);
+    // Records a relay pulse that really happened, for /devices/<id>/lastToggle.
+    void queueLastToggle(const char *source, const String &uid, const String &from);
     void resetLanSync();
     bool prepareSelfRegistration();
     void serviceAdoption(uint32_t nowMs);
@@ -99,6 +102,17 @@ private:
     String localToggleFrom_;
     String localToggleUid_;
     uint32_t localToggleAtSec_ = 0;
+    // Latest executed relay pulse from either path (/lastToggle); acks of other commands never hide it.
+    bool lastTogglePending_ = false;
+    const char *lastToggleSource_ = "cloud";
+    String lastToggleUid_;
+    String lastToggleFrom_;
+    uint32_t lastToggleAtSec_ = 0;
+    // Presence pings (/ping -> /pong). The newest ping wins; ids are kept in RAM only, since answering
+    // a ping twice after a reboot is harmless.
+    String lastPingId_;
+    bool pongPending_ = false;
+    String pongId_;
     uint32_t lastHeartbeatMs_ = 0;
     uint32_t bootEpochSec_ = 0;
 

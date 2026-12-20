@@ -61,8 +61,20 @@ typedef enum {
     STREAM_ROUTE_ROOT = 1,            // "/": whole subtree (on connect/reconnect) or a patch of children
     STREAM_ROUTE_COMMAND = 2,         // "/command": a complete command object (or null)
     STREAM_ROUTE_LAN_REQUESTS = 3,    // "/lanKeyRequests": the whole request map
-    STREAM_ROUTE_LAN_REQUEST_ONE = 4  // "/lanKeyRequests/<uid>": one request; uid copied to out_uid
+    STREAM_ROUTE_LAN_REQUEST_ONE = 4, // "/lanKeyRequests/<uid>": one request; uid copied to out_uid
+    STREAM_ROUTE_PING = 5             // "/ping": a presence check from an app (never touches the relay)
 } StreamRoute;
+
+// Evaluates an app's presence ping (/devices/<id>/ping). Pings live outside /command, so they never
+// replace or delay a toggle; answering one only writes /pong. Same id/age rules as a command, minus the
+// action: ACCEPT, IGNORE_DUPLICATE (same id as the last answered ping), IGNORE_STALE (older than
+// max_age_ms or implausibly far ahead), DEFER_NO_CLOCK, or REJECT_INVALID (bad id).
+CommandDecision command_guard_evaluate_ping(
+    const char *last_ping_id,
+    const char *ping_id,
+    uint64_t requested_at_ms,
+    uint64_t now_epoch_ms,
+    uint64_t max_age_ms);
 
 // Classifies a stream event path. A path below /command (one field) is ignored: commands are written
 // whole, and a partial command must never run. `out_uid` (out_len bytes) receives the uid for

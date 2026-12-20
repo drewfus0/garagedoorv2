@@ -23,6 +23,39 @@ CommandAction command_guard_parse_action(const char *action_str) {
     return CMD_ACTION_NONE;
 }
 
+// Shared by commands and pings once the id (and, for commands, the action) is known to be well formed.
+static CommandDecision evaluate_id_and_age(
+    const char *last_id,
+    const char *id,
+    uint64_t requested_at_ms,
+    uint64_t now_epoch_ms,
+    uint64_t max_age_ms) {
+    if (last_id != NULL && strcmp(last_id, id) == 0) {
+        return CMD_DECISION_IGNORE_DUPLICATE;
+    }
+
+    if (now_epoch_ms < COMMAND_MIN_VALID_EPOCH_MS) {
+        return CMD_DECISION_DEFER_NO_CLOCK;
+    }
+
+    if (requested_at_ms < COMMAND_MIN_VALID_EPOCH_MS) {
+        return CMD_DECISION_IGNORE_STALE;
+    }
+
+    uint64_t effective_max_age = (max_age_ms > 0ULL) ? max_age_ms : COMMAND_MAX_AGE_MS;
+
+    if (now_epoch_ms > requested_at_ms) {
+        if ((now_epoch_ms - requested_at_ms) > effective_max_age) {
+            return CMD_DECISION_IGNORE_STALE;
+        }
+    } else {
+        if ((requested_at_ms - now_epoch_ms) > COMMAND_MAX_FUTURE_SKEW_MS) {
+            return CMD_DECISION_IGNORE_STALE;
+        }
+    }
+    return CMD_DECISION_ACCEPT;
+}
+
 CommandDecision command_guard_evaluate(
     const char *last_handled_id,
     const char *cmd_id,
@@ -49,34 +82,27 @@ CommandDecision command_guard_evaluate(
         return CMD_DECISION_REJECT_INVALID;
     }
 
-    if (last_handled_id != NULL && strcmp(last_handled_id, cmd_id) == 0) {
-        return CMD_DECISION_IGNORE_DUPLICATE;
-    }
-
-    if (now_epoch_ms < COMMAND_MIN_VALID_EPOCH_MS) {
-        return CMD_DECISION_DEFER_NO_CLOCK;
-    }
-
-    if (requested_at_ms < COMMAND_MIN_VALID_EPOCH_MS) {
-        return CMD_DECISION_IGNORE_STALE;
-    }
-
-    uint64_t effective_max_age = (max_age_ms > 0ULL) ? max_age_ms : COMMAND_MAX_AGE_MS;
-
-    if (now_epoch_ms > requested_at_ms) {
-        if ((now_epoch_ms - requested_at_ms) > effective_max_age) {
-            return CMD_DECISION_IGNORE_STALE;
-        }
-    } else {
-        if ((requested_at_ms - now_epoch_ms) > COMMAND_MAX_FUTURE_SKEW_MS) {
-            return CMD_DECISION_IGNORE_STALE;
-        }
-    }
-
-    if (out_action != NULL) {
+    CommandDecision decision = evaluate_id_and_age(last_handled_id, cmd_id, requested_at_ms, now_epoch_ms, max_age_ms);
+    if (decision == CMD_DECISION_ACCEPT && out_action != NULL) {
         *out_action = action;
     }
-    return CMD_DECISION_ACCEPT;
+    return decision;
+}
+
+CommandDecision command_guard_evaluate_ping(
+    const char *last_ping_id,
+    const char *ping_id,
+    uint64_t requested_at_ms,
+    uint64_t now_epoch_ms,
+    uint64_t max_age_ms) {
+    if (ping_id == NULL) {
+        return CMD_DECISION_REJECT_INVALID;
+    }
+    size_t id_len = strlen(ping_id);
+    if (id_len < 8U || id_len > 64U) {
+        return CMD_DECISION_REJECT_INVALID;
+    }
+    return evaluate_id_and_age(last_ping_id, ping_id, requested_at_ms, now_epoch_ms, max_age_ms);
 }
 
 typedef struct {
@@ -268,6 +294,9 @@ StreamRoute command_guard_stream_route(const char *path, char *out_uid, size_t o
     }
     if (strcmp(path, "/command") == 0) {
         return STREAM_ROUTE_COMMAND;
+    }
+    if (strcmp(path, "/ping") == 0) {
+        return STREAM_ROUTE_PING;
     }
     static const char REQUESTS[] = "/lanKeyRequests";
     size_t n = sizeof(REQUESTS) - 1U;

@@ -600,6 +600,28 @@ void test_stream_routes_by_path(void) {
     TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lanKeyRequestsX", uid, sizeof(uid)));
     TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lanKeyRequests/abcdef", uid, 4U));
     TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route(NULL, uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_PING, command_guard_stream_route("/ping", uid, sizeof(uid)));
+    // A single field of a ping, and the device's own pong echoing back, are ignored.
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/ping/id", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/pong", uid, sizeof(uid)));
+    TEST_ASSERT_EQUAL(STREAM_ROUTE_IGNORE, command_guard_stream_route("/lastToggle", uid, sizeof(uid)));
+}
+
+void test_ping_evaluation(void) {
+    const uint64_t now = 1797786000000ULL;
+    TEST_ASSERT_EQUAL(CMD_DECISION_ACCEPT, command_guard_evaluate_ping("", "ping-0001", now - 1000ULL, now, 30000ULL));
+    TEST_ASSERT_EQUAL(CMD_DECISION_ACCEPT, command_guard_evaluate_ping(NULL, "ping-0001", now, now, 30000ULL));
+    TEST_ASSERT_EQUAL(CMD_DECISION_IGNORE_DUPLICATE,
+                      command_guard_evaluate_ping("ping-0001", "ping-0001", now, now, 30000ULL));
+    TEST_ASSERT_EQUAL(CMD_DECISION_IGNORE_STALE,
+                      command_guard_evaluate_ping("", "ping-0001", now - 31000ULL, now, 30000ULL));
+    TEST_ASSERT_EQUAL(CMD_DECISION_IGNORE_STALE,
+                      command_guard_evaluate_ping("", "ping-0001", now + COMMAND_MAX_FUTURE_SKEW_MS + 1ULL, now, 30000ULL));
+    TEST_ASSERT_EQUAL(CMD_DECISION_DEFER_NO_CLOCK, command_guard_evaluate_ping("", "ping-0001", now, 1000ULL, 30000ULL));
+    TEST_ASSERT_EQUAL(CMD_DECISION_REJECT_INVALID, command_guard_evaluate_ping("", "short", now, now, 30000ULL));
+    TEST_ASSERT_EQUAL(CMD_DECISION_REJECT_INVALID, command_guard_evaluate_ping("", NULL, now, now, 30000ULL));
+    // "ping" is not a command action: it can never run through /command.
+    TEST_ASSERT_EQUAL(CMD_ACTION_NONE, command_guard_parse_action("ping"));
 }
 
 void test_lan_adoption_proof_vector(void) {
@@ -663,6 +685,7 @@ int main(void) {
     RUN_TEST(test_lan_levels_and_uid_validation);
     RUN_TEST(test_lan_rtdb_string_values_as_firebaseclient_returns_them);
     RUN_TEST(test_stream_routes_by_path);
+    RUN_TEST(test_ping_evaluation);
     RUN_TEST(test_lan_adoption_proof_vector);
     RUN_TEST(test_lan_key_table_put_find_remove_and_capacity);
     RUN_TEST(test_factory_reset_hold_durations);

@@ -213,6 +213,9 @@ void CloudClient::onLocalToggle(const String &from, const String &uid, bool exec
     localToggleExecuted_ = executed;
     localToggleAtSec_ = currentEpochSec();
     localTogglePending_ = true;
+    if (executed) {
+        queueLastToggle("lan", uid, from);
+    }
 }
 
 void CloudClient::onCredentialsChanged() {
@@ -348,6 +351,11 @@ void CloudClient::onStreamEvent(const String &event, const String &path, const S
                 String json;
                 serializeJson(value, json);
                 handleCommandJson(json);
+            } else if (child == STREAM_ROUTE_PING && value.is<JsonObjectConst>()) {
+                // On (re)connect this is usually an old ping: the age check drops it.
+                String json;
+                serializeJson(value, json);
+                handlePingJson(json);
             } else if (child == STREAM_ROUTE_LAN_REQUESTS && value.is<JsonObjectConst>()) {
                 for (JsonPairConst req : value.as<JsonObjectConst>()) {
                     enqueueLanUid(String(req.key().c_str()), true);
@@ -360,6 +368,8 @@ void CloudClient::onStreamEvent(const String &event, const String &path, const S
     }
     if (route == STREAM_ROUTE_COMMAND && doc.is<JsonObject>()) {
         handleCommandJson(payload);
+    } else if (route == STREAM_ROUTE_PING && doc.is<JsonObject>()) {
+        handlePingJson(payload);
     } else if (route == STREAM_ROUTE_LAN_REQUESTS && doc.is<JsonObject>()) {
         for (JsonPair req : doc.as<JsonObject>()) {
             enqueueLanUid(String(req.key().c_str()), true);
@@ -457,6 +467,17 @@ void CloudClient::publishLocalToggle() {
     localTogglePending_ = false;
 }
 
+void CloudClient::queueLastToggle(const char *source, const String &uid, const String &from) {
+    if (!isTimeSynced()) {
+        return;  // a LAN toggle before NTP: no meaningful time to record (localToggle still notes it)
+    }
+    lastToggleSource_ = source;
+    lastToggleUid_ = uid;
+    lastToggleFrom_ = from;
+    lastToggleAtSec_ = currentEpochSec();
+    lastTogglePending_ = true;
+}
+
 void CloudClient::flushPendingWrites() {
     if (impl_ == nullptr || !ready_) {
         return;
@@ -477,6 +498,34 @@ void CloudClient::flushPendingWrites() {
 
     if (localTogglePending_) {
         publishLocalToggle();
+    }
+
+    if (lastTogglePending_) {
+        JsonDocument doc;
+        doc["atSec"] = lastToggleAtSec_;
+        doc["source"] = lastToggleSource_;
+        if (lastToggleUid_.length() > 0) {
+            doc["uid"] = lastToggleUid_;
+        }
+        if (lastToggleFrom_.length() > 0) {
+            doc["from"] = lastToggleFrom_;
+        }
+        String json;
+        serializeJson(doc, json);
+        String path = "/devices/" + store_->config().deviceId + "/lastToggle";
+        impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setLastToggle");
+        lastTogglePending_ = false;
+    }
+
+    if (pongPending_) {
+        JsonDocument doc;
+        doc["id"] = pongId_;
+        doc["atSec"] = currentEpochSec();
+        String json;
+        serializeJson(doc, json);
+        String path = "/devices/" + store_->config().deviceId + "/pong";
+        impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setPong");
+        pongPending_ = false;
     }
 
     if (metaDirty_) {
@@ -545,6 +594,7 @@ void CloudClient::handleCommandJson(const String &payload) {
         if (relay_controller_trigger(relay_, millis())) {
             Serial.printf("[cloud] Executed toggle command id=%s\n", cmdId.c_str());
             publishCommandAck(cmdId, "executed");
+            queueLastToggle("cloud", String(doc["requestedBy"] | ""), String());
         } else {
             Serial.printf("[cloud] Toggle command id=%s rejected by cooldown\n", cmdId.c_str());
             publishCommandAck(cmdId, "cooldown");
@@ -563,6 +613,25 @@ void CloudClient::handleCommandJson(const String &payload) {
         rebootRequested_ = true;
         rebootRequestedAtMs_ = millis();
     }
+}
+
+// Answers an app's presence ping with /pong. Never touches the relay or the command slot, so a ping
+// can't replace, queue behind or delay a toggle; the reply goes out with the next batch of writes.
+void CloudClient::handlePingJson(const String &payload) {
+    JsonDocument doc;
+    if (deserializeJson(doc, payload)) {
+        return;
+    }
+    String pingId = doc["id"] | "";
+    uint64_t requestedAtMs = doc["requestedAtMs"] | 0ULL;
+    CommandDecision decision = command_guard_evaluate_ping(
+        lastPingId_.c_str(), pingId.c_str(), requestedAtMs, currentEpochMs(), COMMAND_MAX_AGE_MS);
+    if (decision != CMD_DECISION_ACCEPT) {
+        return;  // duplicate, stale (e.g. replayed on reconnect), malformed, or no clock yet
+    }
+    lastPingId_ = pingId;
+    pongId_ = pingId;
+    pongPending_ = true;
 }
 
 void CloudClient::loop() {
@@ -675,7 +744,7 @@ void CloudClient::loop() {
     // Flush queued acks/state/meta as soon as the previous batch of writes has finished.
     // Acks are sent right away (no debounce needed now that writes don't interrupt the stream);
     // a newer ack replaces one that is still queued, so rapid taps report the latest outcome.
-    if ((ackPending_ || localTogglePending_ || stateDirty_ || metaDirty_) &&
+    if ((ackPending_ || localTogglePending_ || lastTogglePending_ || pongPending_ || stateDirty_ || metaDirty_) &&
         impl_->restClient.taskCount() == 0) {
         flushPendingWrites();
     }
