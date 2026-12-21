@@ -96,7 +96,8 @@ interface DeviceCardHandle {
   ackDd: HTMLElement;
   actionsWrap: HTMLElement;
   toggleBtn: HTMLButtonElement;
-  secondaryWrap: HTMLElement;
+  secondaryWrap: HTMLDetailsElement;
+  toolsSummary: HTMLElement;
   otaBtn: HTMLButtonElement;
   rebootBtn: HTMLButtonElement;
   recheckBtn: HTMLButtonElement;
@@ -112,9 +113,14 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   card.dataset.deviceId = deviceId;
 
   const top = el("div", "device-top");
-  const titleWrap = el("div");
+  const titleWrap = el("div", "device-title");
   const nameEl = el("h3", "device-name", "");
-  titleWrap.append(nameEl, el("div", "device-id", `ID: ${deviceId}`));
+  // The "toggled by" status briefly takes the ID line's place, so it never needs space of its own.
+  const subLine = el("div", "device-subline");
+  const toggleStatusEl = el("div", "toggle-status", "\u00a0");
+  toggleStatusEl.setAttribute("role", "status");
+  subLine.append(el("div", "device-id", `ID: ${deviceId}`), toggleStatusEl);
+  titleWrap.append(nameEl, subLine);
 
   const presenceEl = el("span", "presence-badge presence-offline", "Offline");
   top.append(titleWrap, presenceEl);
@@ -153,7 +159,10 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   const toggleBtn = el("button", "btn btn-primary btn-full", "Toggle Garage Door");
   toggleBtn.type = "button";
 
-  const secondaryWrap = el("div", "secondary-actions");
+  // Maintenance actions sit behind a disclosure so the toggle stays the one obvious button.
+  const secondaryWrap = el("details", "device-tools");
+  const toolsSummary = el("summary", undefined, "Device tools");
+  const toolsBody = el("div", "secondary-actions");
   const otaBtn = el("button", "btn btn-secondary btn-sm", "Check OTA Update");
   otaBtn.type = "button";
   const rebootBtn = el("button", "btn btn-secondary btn-sm", "Reboot");
@@ -161,12 +170,10 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   const recheckBtn = el("button", "btn btn-secondary btn-sm", "Re-check LAN Keys");
   recheckBtn.type = "button";
 
-  secondaryWrap.append(otaBtn, rebootBtn, recheckBtn);
+  toolsBody.append(otaBtn, rebootBtn, recheckBtn);
+  secondaryWrap.append(toolsSummary, toolsBody);
   actionsWrap.append(toggleBtn, secondaryWrap);
-  // Holds its place while empty (see .toggle-status) so showing a status doesn't move the card's contents.
-  const toggleStatusEl = el("div", "toggle-status", "\u00a0");
-  toggleStatusEl.setAttribute("role", "status");
-  card.append(top, doorBannerEl, toggleStatusEl, dl, actionsWrap);
+  card.append(top, doorBannerEl, dl, actionsWrap);
 
   const handle: DeviceCardHandle = {
     card,
@@ -188,6 +195,7 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
     actionsWrap,
     toggleBtn,
     secondaryWrap,
+    toolsSummary,
     otaBtn,
     rebootBtn,
     recheckBtn,
@@ -336,6 +344,9 @@ function patchDeviceCard(
 
   const otaLabel = fwUpdate ? `Update to v${fwUpdate}` : "Check OTA Update";
   if (handle.otaBtn.textContent !== otaLabel) handle.otaBtn.textContent = otaLabel;
+  const toolsLabel = fwUpdate ? "Device tools · update available" : "Device tools";
+  if (handle.toolsSummary.textContent !== toolsLabel) handle.toolsSummary.textContent = toolsLabel;
+  handle.toolsSummary.classList.toggle("fw-update-available", fwUpdate !== null);
   const showRecheck = canManageUsersLevel(device.accessLevel);
   handle.otaBtn.hidden = !showOtaReboot;
   handle.rebootBtn.hidden = !showOtaReboot;

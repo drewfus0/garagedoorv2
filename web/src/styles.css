@@ -489,16 +489,33 @@ button:focus-visible {
   border: 1px solid var(--border);
 }
 
-/* "Toggled by ..." status, shown for 3 s after each successful toggle. */
+/* "Toggled by ..." status, shown for 3 s after each successful toggle. It shares a grid cell with the
+   device ID line and covers it while visible, so it never takes space of its own. */
+.device-title {
+  min-width: 0;
+}
+
+.device-subline {
+  display: grid;
+}
+
+.device-subline > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.device-subline .device-id {
+  transition: opacity 0.2s ease;
+}
+
+.device-subline:has(.toggle-status.is-visible) .device-id {
+  opacity: 0;
+}
+
 .toggle-status {
-  border-radius: 10px;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.92rem;
+  font-size: 0.82rem;
   font-weight: 600;
   color: var(--brand);
-  background-color: var(--bg);
-  border: 1px solid var(--brand);
-  /* Always laid out (one line) so the card doesn't jump when a status appears or fades. */
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -535,10 +552,24 @@ button:focus-visible {
   gap: 0.6rem;
 }
 
+.device-tools > summary {
+  cursor: pointer;
+  width: fit-content;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0.25rem 0;
+}
+
+.device-tools > summary.fw-update-available {
+  color: var(--brand);
+}
+
 .secondary-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+  padding-top: 0.5rem;
 }
 
 /* Native <dialog> modal styling & scroll containment */
