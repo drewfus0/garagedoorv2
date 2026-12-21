@@ -89,12 +89,12 @@ fun AllowlistScreen(
             }
 
             Text(
-                text = "Account Access Required",
+                text = "Ask for access",
                 style = MaterialTheme.typography.headlineSmall
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Signed in as ${email ?: uid}, but your account does not yet have permission to access any garage doors.",
+                text = "Signed in as ${email ?: uid}, but this account can't open any garage doors yet. Send a request and an admin will approve it.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -146,7 +146,7 @@ fun AllowlistScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Request Access from an Admin",
+                            text = "Your request",
                             style = MaterialTheme.typography.titleMedium
                         )
                         OutlinedTextField(
@@ -212,7 +212,7 @@ fun AllowlistScreen(
                             enabled = !isBusy && displayNameInput.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Request Access")
+                            Text("Send Request")
                         }
                     }
                 }
@@ -223,7 +223,7 @@ fun AllowlistScreen(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Your Firebase UID",
+                        text = "Your user ID (an admin can add you with it)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

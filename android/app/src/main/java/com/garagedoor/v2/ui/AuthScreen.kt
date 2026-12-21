@@ -65,7 +65,7 @@ fun AuthScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Sign in with an allowlisted household account or use Offline LAN Mode on home WiFi.",
+                text = "Monitor and control your garage doors. Only accounts an admin has approved can open a door. On home WiFi you can also use Offline LAN Mode.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

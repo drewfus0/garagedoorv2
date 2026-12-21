@@ -1,7 +1,9 @@
 package com.garagedoor.v2.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -50,11 +55,16 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -406,11 +416,11 @@ private fun DeviceCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = device.name, style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        text = "ID: ${device.id}" +
-                            (device.firmwareVersion?.let { " • v$it" } ?: ""),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    // The "toggled by" status briefly takes the ID line's place, so it needs no space of its own.
+                    RecentToggleLine(
+                        deviceId = device.id,
+                        event = recentToggle,
+                        idText = "ID: ${device.id}" + (device.firmwareVersion?.let { " • v$it" } ?: "")
                     )
                     firmwareUpdate?.let {
                         Text(
@@ -490,8 +500,6 @@ private fun DeviceCard(
                 )
             }
 
-            RecentToggleBanner(device.id, recentToggle)
-
             lastToggle?.let { lt ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -525,33 +533,48 @@ private fun DeviceCard(
                 }
             }
 
-            if (canOtaReboot && (device.canUseLan || allowCloudActions)) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onRequestOta,
-                        modifier = Modifier.weight(1f)
+            // Maintenance actions sit behind a disclosure so the toggle stays the one obvious button.
+            val showOta = canOtaReboot && (device.canUseLan || allowCloudActions)
+            val showReboot = showOta && allowCloudActions
+            val showRecheck = allowCloudActions && device.accessLevel.canManageUsers
+            if (showOta || showRecheck) {
+                var toolsOpen by rememberSaveable(device.id) { mutableStateOf(false) }
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = { toolsOpen = !toolsOpen },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        if (toolsOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        if (firmwareUpdate != null) "Device tools · update available" else "Device tools",
+                        color = if (firmwareUpdate != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                AnimatedVisibility(visible = toolsOpen) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(firmwareUpdate?.let { "Update to v$it" } ?: "Check OTA")
-                    }
-                    if (allowCloudActions) {
-                        OutlinedButton(
-                            onClick = onRequestReboot,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Reboot")
+                        if (showOta) {
+                            OutlinedButton(onClick = onRequestOta) {
+                                Text(firmwareUpdate?.let { "Update to v$it" } ?: "Check OTA")
+                            }
+                        }
+                        if (showReboot) {
+                            OutlinedButton(onClick = onRequestReboot) { Text("Reboot") }
+                        }
+                        if (showRecheck) {
+                            OutlinedButton(onClick = onRequestLanRecheck) { Text("Re-check LAN Keys") }
                         }
                     }
-                }
-            }
-
-            if (allowCloudActions && device.accessLevel.canManageUsers) {
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onRequestLanRecheck,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Re-check LAN Keys")
                 }
             }
         }
@@ -559,11 +582,12 @@ private fun DeviceCard(
 }
 
 /**
- * Shows who toggled the door for [ToggleActivity.SHOW_MS] after each new successful toggle. Each event is
- * shown once, and only if it just happened, so opening the app doesn't replay an old toggle.
+ * The device ID line, replaced for [ToggleActivity.SHOW_MS] by who toggled the door after each new
+ * successful toggle. Each event is shown once, and only if it just happened, so opening the app doesn't
+ * replay an old toggle. Both texts share one line, so nothing on the card moves.
  */
 @Composable
-private fun RecentToggleBanner(deviceId: String, event: ToggleEvent?) {
+private fun RecentToggleLine(deviceId: String, event: ToggleEvent?, idText: String) {
     val shownKeys = remember(deviceId) { mutableSetOf<String>() }
     var visible by remember(deviceId) { mutableStateOf<ToggleEvent?>(null) }
     // Kept after the event ends so the text stays while fading out.
@@ -576,24 +600,31 @@ private fun RecentToggleBanner(deviceId: String, event: ToggleEvent?) {
         delay(ToggleActivity.SHOW_MS)
         if (visible?.key == e.key) visible = null
     }
-    // Always laid out (one line) so the card's contents don't move when the status appears or disappears.
-    val alpha by animateFloatAsState(if (visible != null) 1f else 0f, label = "toggleStatusAlpha")
-    Spacer(modifier = Modifier.height(8.dp))
-    Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(alpha)
-            .then(if (visible == null) Modifier.clearAndSetSemantics {} else Modifier)
-    ) {
+    val statusAlpha by animateFloatAsState(if (visible != null) 1f else 0f, label = "toggleStatusAlpha")
+    Box {
         Text(
-            text = label.ifEmpty { " " },
-            color = MaterialTheme.colorScheme.onTertiaryContainer,
-            style = MaterialTheme.typography.bodyMedium,
+            text = idText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            modifier = Modifier.alpha(1f - statusAlpha)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .alpha(statusAlpha)
+                .then(
+                    if (visible == null) {
+                        Modifier.clearAndSetSemantics {}
+                    } else {
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    }
+                )
         )
     }
 }

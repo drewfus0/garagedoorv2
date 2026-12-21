@@ -243,18 +243,9 @@ fun UserManagementScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Pending Access Requests
-            Text("Pending Access Requests (${requests.size})", style = MaterialTheme.typography.titleMedium)
-            if (requests.isEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "No pending access requests.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            } else {
+            // Pending Access Requests (the whole section hides when there are none, as on the web)
+            if (requests.isNotEmpty()) {
+                Text("Pending Access Requests (${requests.size})", style = MaterialTheme.typography.titleMedium)
                 for (req in requests) {
                     val isExisting = usersById.containsKey(req.uid)
                     Card(
