@@ -172,6 +172,8 @@ let usersUnsub: Unsubscribe | null = null;
 let adoptionsUnsub: Unsubscribe | null = null;
 let latestInvites: AdoptionInvite[] = [];
 let latestPending: PendingAdoption[] = [];
+/** Whether the last render had any adoption in progress; the section opens only when one starts. */
+let adoptionsWereActive = false;
 let adoptionCleanupDone = false;
 /** Sticker passwords typed in this session, by device ID. Never written anywhere. */
 const adoptPasswords = new Map<string, string>();
@@ -348,6 +350,7 @@ function detachManagementListeners(): void {
   }
   latestInvites = [];
   latestPending = [];
+  adoptionsWereActive = false;
   adoptSection.hidden = true;
   if (usersUnsub) {
     usersUnsub();
@@ -754,8 +757,11 @@ async function verifyPendingProofs(): Promise<void> {
 function renderAdoptions(): void {
   adoptList.replaceChildren();
   const ids = new Set([...latestInvites.map((i) => i.deviceId), ...latestPending.map((p) => p.deviceId)]);
-  // The section is collapsed by default; an adoption in progress keeps it open.
-  if (ids.size > 0) adoptSection.open = true;
+  // The section is collapsed by default and opens when an adoption starts. Later renders leave it
+  // alone, so an admin can still collapse it while the adoption runs.
+  const adoptionsActive = ids.size > 0;
+  if (adoptionsActive && !adoptionsWereActive) adoptSection.open = true;
+  adoptionsWereActive = adoptionsActive;
   for (const deviceId of Array.from(ids).sort()) {
     const invite = latestInvites.find((i) => i.deviceId === deviceId);
     const pending = latestPending.find((p) => p.deviceId === deviceId);
