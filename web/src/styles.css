@@ -759,9 +759,8 @@ dialog::backdrop {
 }
 
 .perm-device-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: 0.6rem;
   padding-block: 0.45rem;
@@ -776,6 +775,55 @@ dialog::backdrop {
 .perm-device-title {
   font-weight: 600;
   font-size: 0.94rem;
+}
+
+.perm-device-id {
+  display: block;
+  font-weight: 400;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+@media (min-width: 640px) {
+  .perm-device-row {
+    grid-template-columns: minmax(0, 1fr) 15rem;
+  }
+}
+
+.perm-device-row .level-select {
+  min-width: 0;
+  width: 100%;
+}
+
+/* Admin tasks used now and then (adopt a device, add by UID) start collapsed. */
+.collapsible-card > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  list-style: none;
+}
+
+.collapsible-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.collapsible-card > summary::before {
+  content: "▸";
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.collapsible-card[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.collapsible-card > summary .subsection-title {
+  margin: 0;
+}
+
+.collapsible-card[open] > summary {
+  margin-block-end: 0.75rem;
 }
 
 .perm-checks {

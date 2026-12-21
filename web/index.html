@@ -213,8 +213,16 @@
           </div>
         </section>
 
-        <section id="adopt-section" class="users-section card" aria-labelledby="adopt-heading" hidden>
-          <h3 id="adopt-heading" class="subsection-title">Adopt a Device</h3>
+        <section class="users-section" aria-labelledby="current-users-heading">
+          <h3 id="current-users-heading" class="subsection-title">Authorized Users</h3>
+          <div id="users-list" class="stack-list"></div>
+          <div id="users-empty" class="card centered" hidden>
+            <p class="muted">No users found.</p>
+          </div>
+        </section>
+
+        <details id="adopt-section" class="users-section card collapsible-card" hidden>
+          <summary><h3 id="adopt-heading" class="subsection-title">Adopt a Device</h3></summary>
           <p class="muted">
             Open a window for the device ID on the board's sticker, then join its setup WiFi from any phone or laptop
             and save your home WiFi on the page that opens. The device registers itself and appears below; the sticker
@@ -241,10 +249,10 @@
             <button id="btn-adopt-open" type="submit" class="btn btn-primary">Open Adoption Window</button>
           </form>
           <div id="adopt-list" class="stack-list"></div>
-        </section>
+        </details>
 
-        <section class="users-section card" aria-labelledby="add-user-heading">
-          <h3 id="add-user-heading" class="subsection-title">Add or Grant User by UID</h3>
+        <details class="users-section card collapsible-card">
+          <summary><h3 id="add-user-heading" class="subsection-title">Add or Grant User by UID</h3></summary>
           <form id="add-user-form" aria-labelledby="add-user-heading" novalidate>
             <div class="form-grid">
               <div class="field">
@@ -297,15 +305,8 @@
             <p id="add-user-error" class="error-text" role="alert" hidden></p>
             <button id="btn-add-user" type="submit" class="btn btn-primary">Save User Access</button>
           </form>
-        </section>
+        </details>
 
-        <section class="users-section" aria-labelledby="current-users-heading">
-          <h3 id="current-users-heading" class="subsection-title">Authorized Users</h3>
-          <div id="users-list" class="stack-list"></div>
-          <div id="users-empty" class="card centered" hidden>
-            <p class="muted">No users found.</p>
-          </div>
-        </section>
       </section>
 
       <!-- Android app download (signed-in users, once a release exists) -->

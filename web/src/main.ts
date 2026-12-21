@@ -132,7 +132,7 @@ const btnMemberReqCancel = requireEl<HTMLButtonElement>("btn-member-req-cancel")
 const btnMemberReqSubmit = requireEl<HTMLButtonElement>("btn-member-req-submit");
 
 const usersScopeHint = requireEl<HTMLParagraphElement>("users-scope-hint");
-const adoptSection = requireEl<HTMLElement>("adopt-section");
+const adoptSection = requireEl<HTMLDetailsElement>("adopt-section");
 const adoptForm = requireEl<HTMLFormElement>("adopt-form");
 const adoptDeviceIdInput = requireEl<HTMLInputElement>("adopt-device-id");
 const adoptPasswordInput = requireEl<HTMLInputElement>("adopt-password");
@@ -754,6 +754,8 @@ async function verifyPendingProofs(): Promise<void> {
 function renderAdoptions(): void {
   adoptList.replaceChildren();
   const ids = new Set([...latestInvites.map((i) => i.deviceId), ...latestPending.map((p) => p.deviceId)]);
+  // The section is collapsed by default; an adoption in progress keeps it open.
+  if (ids.size > 0) adoptSection.open = true;
   for (const deviceId of Array.from(ids).sort()) {
     const invite = latestInvites.find((i) => i.deviceId === deviceId);
     const pending = latestPending.find((p) => p.deviceId === deviceId);

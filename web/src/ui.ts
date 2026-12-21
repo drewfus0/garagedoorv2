@@ -478,6 +478,13 @@ function buildLevelSelect(
   return select;
 }
 
+/** Door name with its ID underneath in small muted text. */
+function fillDeviceLabel(label: HTMLElement, deviceLabels: Map<string, string>, deviceId: string): void {
+  const name = deviceLabels.get(deviceId);
+  label.replaceChildren(name || deviceId);
+  if (name) label.append(el("span", "perm-device-id", deviceId));
+}
+
 export function renderDeviceLevelSelects(
   container: HTMLElement,
   idPrefix: string,
@@ -499,7 +506,7 @@ export function renderDeviceLevelSelects(
     const label = document.createElement("label");
     label.htmlFor = selectId;
     label.className = "perm-device-title";
-    label.textContent = `${deviceLabels.get(deviceId) || deviceId} (${deviceId})`;
+    fillDeviceLabel(label, deviceLabels, deviceId);
 
     const current = initialByDevice[deviceId] || "none";
     const select = buildLevelSelect(selectId, current, false);
@@ -544,9 +551,11 @@ export function renderUsersView(
   const levelLabel = (lvl: DeviceAccessLevel | undefined): string =>
     DEVICE_ACCESS_LEVELS.find((o) => o.value === lvl)?.label || String(lvl || "");
 
-  // 1. Render pending access requests
+  // 1. Render pending access requests (the whole section hides when there are none)
   requestsContainer.replaceChildren();
   requestsEmptyEl.hidden = requests.length > 0;
+  const requestsSection = requestsContainer.closest("section");
+  if (requestsSection) requestsSection.hidden = requests.length === 0;
 
   for (const req of requests) {
     const existingUser = usersById.get(req.uid) || null;
@@ -686,7 +695,7 @@ export function renderUsersView(
           const label = document.createElement("label");
           label.htmlFor = selectId;
           label.className = "perm-device-title";
-          label.textContent = `${deviceLabels.get(deviceId) || deviceId} (${deviceId})`;
+          fillDeviceLabel(label, deviceLabels, deviceId);
 
           const canEditThisDevice =
             (actor.isAdmin || actor.devices[deviceId] === "manage_users") && !isSelf;
