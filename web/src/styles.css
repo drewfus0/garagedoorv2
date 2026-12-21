@@ -809,7 +809,7 @@ dialog::backdrop {
 .user-card-sub {
   font-size: 0.85rem;
   color: var(--muted);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .role-pill {
