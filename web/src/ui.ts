@@ -42,6 +42,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** Relative age only ("3h ago"); the exact time goes in the element's title via exactTime(). */
 function formatAgo(atSec: number): string {
   const ageSec = Math.max(0, Math.floor(Date.now() / 1000) - atSec);
   let rel: string;
@@ -54,7 +55,16 @@ function formatAgo(atSec: number): string {
   } else {
     rel = `${Math.floor(ageSec / 86400)}d ago`;
   }
-  return `${rel} (${timeFormatter.format(new Date(atSec * 1000))})`;
+  return rel;
+}
+
+function exactTime(atSec: number | undefined): string {
+  return atSec && atSec > 0 ? timeFormatter.format(new Date(atSec * 1000)) : "";
+}
+
+function setText(node: HTMLElement, text: string, title = ""): void {
+  if (node.textContent !== text) node.textContent = text;
+  if (node.title !== title) node.title = title;
 }
 
 function formatUpdated(updatedAtSec?: number): { label: string; isOnline: boolean } {
@@ -307,10 +317,10 @@ function patchDeviceCard(
   const ssid = device.state?.ssid?.trim();
   const rssiPart = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : undefined;
   const wifi = ssid && rssiPart ? `${ssid} (${rssiPart})` : (ssid ?? rssiPart ?? "—");
-  if (handle.lastSeenDd.textContent !== updated.label) handle.lastSeenDd.textContent = updated.label;
+  setText(handle.lastSeenDd, updated.label, exactTime(device.state?.updatedAtSec));
   const lt = lastToggleSummary(device, toggleCtx.myUid, toggleCtx.userNames);
   const ltText = lt ? `${formatAgo(lt.atSec)}${lt.by ? ` by ${lt.by}` : ""} via ${lt.via}` : "—";
-  if (handle.lastToggleDd.textContent !== ltText) handle.lastToggleDd.textContent = ltText;
+  setText(handle.lastToggleDd, ltText, exactTime(lt?.atSec));
   if (handle.firmwareDd.textContent !== fw) handle.firmwareDd.textContent = fw;
   if (handle.ipDd.textContent !== ip) handle.ipDd.textContent = ip;
   if (handle.rssiDd.textContent !== wifi) handle.rssiDd.textContent = wifi;
