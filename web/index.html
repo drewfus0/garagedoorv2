@@ -36,16 +36,22 @@
       <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
 
       <!-- Loading state -->
-      <section id="view-loading" class="card centered">
+      <section id="view-loading" class="card centered auth-card">
         <p class="muted">Checking authentication…</p>
       </section>
 
       <!-- Sign-in view -->
       <section id="view-auth" class="card auth-card" aria-labelledby="auth-heading" hidden>
         <h2 id="auth-heading">Sign in</h2>
-        <p class="muted">Sign in with an allowlisted household account to monitor and control your garage doors.</p>
+        <p class="muted">Monitor and control your garage doors. Only accounts an admin has approved can open a door.</p>
 
         <button id="btn-google-signin" type="button" class="btn btn-google btn-full">
+          <svg class="google-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+            <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+          </svg>
           Continue with Google
         </button>
 
@@ -100,10 +106,11 @@
       </section>
 
       <!-- Not allowlisted onboarding view -->
-      <section id="view-not-allowlisted" class="card" aria-labelledby="allowlist-heading" hidden>
-        <h2 id="allowlist-heading">Account access required</h2>
+      <section id="view-not-allowlisted" class="card auth-card auth-card-wide" aria-labelledby="allowlist-heading" hidden>
+        <h2 id="allowlist-heading">Ask for access</h2>
         <p class="muted">
-          You are signed in, but this account does not yet have permission to access any garage doors.
+          You're signed in, but this account can't open any garage doors yet. Send a request and an admin will
+          approve it.
         </p>
 
         <div id="request-pending-box" class="request-status-box" hidden>
@@ -115,7 +122,7 @@
         </div>
 
         <form id="request-access-form" aria-labelledby="request-form-heading" novalidate>
-          <h3 id="request-form-heading" class="subsection-title">Request Access from an Admin</h3>
+          <h3 id="request-form-heading" class="visually-hidden">Request access from an admin</h3>
           <div class="field">
             <label for="req-display-name">Your Name <span aria-hidden="true">*</span></label>
             <input
@@ -152,11 +159,11 @@
             />
           </div>
           <p id="request-error" class="error-text" role="alert" hidden></p>
-          <button id="btn-submit-request" type="submit" class="btn btn-primary">Request Access</button>
+          <button id="btn-submit-request" type="submit" class="btn btn-primary btn-full">Send Request</button>
         </form>
 
         <div class="uid-box">
-          <span class="uid-label">Your Firebase User UID</span>
+          <span class="uid-label">Your user ID (an admin can add you with it)</span>
           <code id="pending-uid" class="uid-value"></code>
           <div class="row">
             <button id="btn-copy-uid" type="button" class="btn btn-secondary btn-sm">Copy UID</button>
