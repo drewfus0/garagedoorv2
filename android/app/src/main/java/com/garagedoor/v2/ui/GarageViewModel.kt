@@ -21,13 +21,20 @@ import com.garagedoor.v2.data.SelfAccessState
 import com.garagedoor.v2.data.ToggleOutcome
 import com.garagedoor.v2.data.UserAccessRecord
 import com.garagedoor.v2.data.UserRole
+import com.garagedoor.v2.enroll.EnrollmentCredentials
+import com.garagedoor.v2.enroll.SetupNetworkConnector
+import com.garagedoor.v2.local.LanEndpoint
+import com.garagedoor.v2.local.LocalApiClient
 import com.garagedoor.v2.local.LocalCallResult
+import com.garagedoor.v2.local.LocalGarageApi
 import com.garagedoor.v2.local.SavedWifiNetworkDto
 import com.garagedoor.v2.local.ScannedWifiNetworkDto
 import com.garagedoor.v2.update.FirmwareManifestChecker
 import com.garagedoor.v2.update.FirmwareVersions
 import com.google.firebase.auth.FirebaseUser
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -62,6 +69,8 @@ data class GarageUiState(
     val savedWifiNetworks: List<SavedWifiNetworkDto> = emptyList(),
     val scannedWifiNetworks: List<ScannedWifiNetworkDto> = emptyList(),
     val isConfigBusy: Boolean = false,
+    val isApRecoveryConnected: Boolean = false,
+    val apUsesSystemDialog: Boolean = true,
     /** Latest published firmware per OTA board, for the "update available" hint. */
     val latestFirmwareByBoard: Map<String, String?> = emptyMap(),
     /** Ping-based presence per device id (see DevicePresence); absent means the heartbeat decides. */
@@ -74,8 +83,16 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     private val authRepo = app.authRepository
     private val repo = app.garageRepository
     private val firebaseSource = app.firebaseDataSource
+    private val apConnector = SetupNetworkConnector(application)
+    private var apRecoveryClient: LocalApiClient? = null
+    private var apRecoveryDeviceId: String? = null
 
-    private val _uiState = MutableStateFlow(GarageUiState(user = authRepo.currentUser))
+    private val _uiState = MutableStateFlow(
+        GarageUiState(
+            user = authRepo.currentUser,
+            apUsesSystemDialog = apConnector.usesSystemDialog
+        )
+    )
     val uiState: StateFlow<GarageUiState> = _uiState.asStateFlow()
 
     private val retryTrigger = MutableStateFlow(0)
@@ -232,6 +249,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        apConnector.release()
         app.nsdDiscovery.stop()
     }
 
@@ -636,6 +654,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openDeviceConfig(deviceId: String) {
+        disconnectFromDeviceAp()
         _uiState.update {
             it.copy(
                 selectedConfigDeviceId = deviceId,
@@ -647,18 +666,113 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closeDeviceConfig() {
+        disconnectFromDeviceAp()
         _uiState.update { it.copy(selectedConfigDeviceId = null) }
+    }
+
+    private fun configTarget(device: GarageDevice): Pair<LocalGarageApi, LanEndpoint>? {
+        val apClient = apRecoveryClient
+        if (apRecoveryDeviceId == device.id && apClient != null) {
+            return apClient to LanEndpoint("192.168.4.1")
+        }
+        val endpoint = device.lanEndpoint ?: return null
+        return repo.localApi() to endpoint
+    }
+
+    fun connectToDeviceAp(device: GarageDevice, apPassword: String) {
+        if (device.lanCredential == null) {
+            _uiState.update {
+                it.copy(
+                    statusMessage = "No cached LAN key for ${device.name}. Factory-reset the device to re-adopt it."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isConfigBusy = true) }
+            try {
+                val expectedSsid = "${EnrollmentCredentials.SETUP_SSID_PREFIX}${device.id}"
+                val network = apConnector.connect(apPassword.trim(), exactSsid = expectedSsid)
+                val boundHttp = LocalApiClient.defaultOkHttpClient().newBuilder()
+                    .socketFactory(network.socketFactory)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .build()
+                val client = LocalApiClient(httpClient = boundHttp)
+                val endpoint = LanEndpoint("192.168.4.1")
+
+                when (val infoRes = client.getInfo(endpoint)) {
+                    is LocalCallResult.Success -> {
+                        if (infoRes.value.deviceId != device.id) {
+                            apConnector.release()
+                            _uiState.update {
+                                it.copy(
+                                    isConfigBusy = false,
+                                    statusMessage = "Connected to device ${infoRes.value.deviceId}, expected ${device.id}"
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    is LocalCallResult.Error -> {
+                        apConnector.release()
+                        _uiState.update {
+                            it.copy(isConfigBusy = false, statusMessage = "Device AP unreachable: ${infoRes.message}")
+                        }
+                        return@launch
+                    }
+                    is LocalCallResult.Unauthorized -> {
+                        apConnector.release()
+                        _uiState.update { it.copy(isConfigBusy = false, statusMessage = infoRes.message) }
+                        return@launch
+                    }
+                    is LocalCallResult.Cooldown -> {
+                        apConnector.release()
+                        _uiState.update { it.copy(isConfigBusy = false, statusMessage = "Device busy, try again") }
+                        return@launch
+                    }
+                }
+
+                apRecoveryClient = client
+                apRecoveryDeviceId = device.id
+                _uiState.update {
+                    it.copy(
+                        isApRecoveryConnected = true,
+                        statusMessage = "Connected to $expectedSsid (192.168.4.1)"
+                    )
+                }
+                refreshDeviceConfig(device.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                apConnector.release()
+                _uiState.update {
+                    it.copy(
+                        isConfigBusy = false,
+                        statusMessage = e.message ?: "Could not connect to device AP"
+                    )
+                }
+            }
+        }
+    }
+
+    fun disconnectFromDeviceAp() {
+        apConnector.release()
+        apRecoveryClient = null
+        apRecoveryDeviceId = null
+        _uiState.update { it.copy(isApRecoveryConnected = false) }
     }
 
     fun refreshDeviceConfig(deviceId: String) {
         val device = _uiState.value.devices.firstOrNull { it.id == deviceId } ?: return
-        val endpoint = device.lanEndpoint ?: return
+        val (api, endpoint) = configTarget(device) ?: return
         val secret = device.lanCredential ?: return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
-            repo.refreshLanStatus(device)
-            when (val nets = repo.localApi().getWifiNetworks(endpoint, secret)) {
+            if (apRecoveryDeviceId != device.id) {
+                repo.refreshLanStatus(device)
+            }
+            when (val nets = api.getWifiNetworks(endpoint, secret)) {
                 is LocalCallResult.Success -> _uiState.update { it.copy(savedWifiNetworks = nets.value) }
                 is LocalCallResult.Unauthorized -> _uiState.update { it.copy(statusMessage = nets.message) }
                 is LocalCallResult.Error -> _uiState.update { it.copy(statusMessage = nets.message) }
@@ -669,11 +783,11 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun scanWifi(device: GarageDevice) {
-        val endpoint = device.lanEndpoint ?: return
+        val (api, endpoint) = configTarget(device) ?: return
         val secret = device.lanCredential ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
-            when (val res = repo.localApi().scanWifi(endpoint, secret)) {
+            when (val res = api.scanWifi(endpoint, secret)) {
                 is LocalCallResult.Success -> _uiState.update { it.copy(scannedWifiNetworks = res.value) }
                 is LocalCallResult.Unauthorized -> _uiState.update { it.copy(statusMessage = res.message) }
                 is LocalCallResult.Error -> _uiState.update { it.copy(statusMessage = res.message) }
@@ -684,14 +798,24 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveWifiNetwork(device: GarageDevice, ssid: String, password: String, enabled: Boolean) {
-        val endpoint = device.lanEndpoint ?: return
+        val (api, endpoint) = configTarget(device) ?: return
         val secret = device.lanCredential ?: return
+        val viaAp = apRecoveryDeviceId == device.id
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
-            when (val res = repo.localApi().saveWifiNetwork(endpoint, secret, ssid, password, enabled)) {
+            when (val res = api.saveWifiNetwork(endpoint, secret, ssid, password, enabled)) {
                 is LocalCallResult.Success -> {
-                    _uiState.update { it.copy(statusMessage = "Saved WiFi network '$ssid'") }
-                    refreshDeviceConfig(device.id)
+                    if (viaAp && enabled) {
+                        disconnectFromDeviceAp()
+                        _uiState.update {
+                            it.copy(
+                                statusMessage = "Saved WiFi network '$ssid'. The device is reconnecting to WiFi."
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(statusMessage = "Saved WiFi network '$ssid'") }
+                        refreshDeviceConfig(device.id)
+                    }
                 }
                 is LocalCallResult.Unauthorized -> _uiState.update { it.copy(statusMessage = res.message) }
                 is LocalCallResult.Error -> _uiState.update { it.copy(statusMessage = res.message) }
@@ -702,11 +826,11 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteWifiNetwork(device: GarageDevice, ssid: String) {
-        val endpoint = device.lanEndpoint ?: return
+        val (api, endpoint) = configTarget(device) ?: return
         val secret = device.lanCredential ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
-            when (val res = repo.localApi().deleteWifiNetwork(endpoint, secret, ssid)) {
+            when (val res = api.deleteWifiNetwork(endpoint, secret, ssid)) {
                 is LocalCallResult.Success -> {
                     _uiState.update { it.copy(statusMessage = "Removed WiFi network '$ssid'") }
                     refreshDeviceConfig(device.id)
@@ -720,11 +844,11 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateDeviceSettings(device: GarageDevice, name: String, sensorInverted: Boolean) {
-        val endpoint = device.lanEndpoint ?: return
+        val (api, endpoint) = configTarget(device) ?: return
         val secret = device.lanCredential ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isConfigBusy = true) }
-            when (val res = repo.localApi().updateDevice(endpoint, secret, name.trim(), sensorInverted)) {
+            when (val res = api.updateDevice(endpoint, secret, name.trim(), sensorInverted)) {
                 is LocalCallResult.Success -> {
                     _uiState.update { it.copy(statusMessage = "Updated device settings") }
                     refreshDeviceConfig(device.id)

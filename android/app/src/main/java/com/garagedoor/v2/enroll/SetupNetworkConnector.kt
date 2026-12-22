@@ -27,7 +27,11 @@ class SetupNetworkConnector(context: Context) {
 
     val usesSystemDialog: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
-    suspend fun connect(setupPassword: String, timeoutMs: Int = 90_000): Network {
+    suspend fun connect(
+        setupPassword: String,
+        exactSsid: String? = null,
+        timeoutMs: Int = 90_000
+    ): Network {
         release()
         if (!usesSystemDialog) {
             @Suppress("DEPRECATION")
@@ -35,14 +39,20 @@ class SetupNetworkConnector(context: Context) {
                 connectivity.getNetworkCapabilities(network)
                     ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             } ?: throw IOException(
-                "Not on WiFi. Join the GarageDoor-<id> network in WiFi settings, then try again."
+                "Not on WiFi. Join the ${exactSsid ?: "GarageDoor-<id>"} network in WiFi settings, then try again."
             )
         }
         require(setupPassword.length in 8..63) { "The setup password must be 8 to 63 characters" }
-        val specifier = WifiNetworkSpecifier.Builder()
-            .setSsidPattern(PatternMatcher(EnrollmentCredentials.SETUP_SSID_PREFIX, PatternMatcher.PATTERN_PREFIX))
+        val specifierBuilder = WifiNetworkSpecifier.Builder()
             .setWpa2Passphrase(setupPassword)
-            .build()
+        if (!exactSsid.isNullOrBlank()) {
+            specifierBuilder.setSsid(exactSsid)
+        } else {
+            specifierBuilder.setSsidPattern(
+                PatternMatcher(EnrollmentCredentials.SETUP_SSID_PREFIX, PatternMatcher.PATTERN_PREFIX)
+            )
+        }
+        val specifier = specifierBuilder.build()
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)

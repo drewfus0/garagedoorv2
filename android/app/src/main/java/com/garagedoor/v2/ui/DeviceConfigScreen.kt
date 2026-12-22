@@ -50,22 +50,28 @@ fun DeviceConfigScreen(
     savedNetworks: List<SavedWifiNetworkDto>,
     scannedNetworks: List<ScannedWifiNetworkDto>,
     isBusy: Boolean,
+    isApRecoveryConnected: Boolean,
+    apUsesSystemDialog: Boolean,
     statusMessage: String?,
     onDismissStatus: () -> Unit,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onConnectAp: (String) -> Unit,
+    onDisconnectAp: () -> Unit,
     onScanWifi: () -> Unit,
     onSaveWifi: (String, String, Boolean) -> Unit,
     onDeleteWifi: (String) -> Unit,
     onUpdateDevice: (String, Boolean) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val canConfigure = (device.lanEndpoint != null || isApRecoveryConnected) && device.lanCredential != null
     var nameInput by rememberSaveable(device.id) { mutableStateOf(device.name) }
     var nameDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var sensorInverted by rememberSaveable(device.id) { mutableStateOf(device.sensorInverted) }
     var sensorInvertedDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var ssidInput by rememberSaveable { mutableStateOf("") }
     var wifiPasswordInput by rememberSaveable { mutableStateOf("") }
+    var apPasswordInput by rememberSaveable(device.id) { mutableStateOf("") }
 
     LaunchedEffect(device.id, device.name) {
         if (!nameDirty) {
@@ -115,10 +121,13 @@ fun DeviceConfigScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Local LAN Authentication", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = if (device.lanEndpoint != null) {
-                            "Discovered via mDNS at ${device.lanEndpoint.host}:${device.lanEndpoint.port}"
-                        } else {
-                            "Device not currently visible on local WiFi (connect to home WiFi to edit LAN settings)."
+                        text = when {
+                            isApRecoveryConnected ->
+                                "Connected directly to GarageDoor-${device.id} (192.168.4.1)"
+                            device.lanEndpoint != null ->
+                                "Discovered via mDNS at ${device.lanEndpoint.host}:${device.lanEndpoint.port}"
+                            else ->
+                                "Device not currently visible on local WiFi (connect to home WiFi, or use Device AP Recovery below)."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -133,7 +142,7 @@ fun DeviceConfigScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (device.canUseLan) {
+                        if (canConfigure) {
                             OutlinedButton(
                                 onClick = {
                                     nameDirty = false
@@ -144,6 +153,55 @@ fun DeviceConfigScreen(
                             ) {
                                 Text("Refresh")
                             }
+                        }
+                        if (isApRecoveryConnected) {
+                            OutlinedButton(
+                                onClick = onDisconnectAp,
+                                enabled = !isBusy
+                            ) {
+                                Text("Disconnect AP")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Direct AP recovery when the device is offline / not discovered via mDNS
+            if (device.lanEndpoint == null && !isApRecoveryConnected) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Device AP Recovery", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = if (device.lanCredential == null) {
+                                "No cached LAN key for this device. If it lost WiFi, hold its reset touch pad " +
+                                    "for 10 seconds (fast blink) to factory-reset and re-adopt it."
+                            } else if (apUsesSystemDialog) {
+                                "If this device lost WiFi and is hosting GarageDoor-${device.id}, enter its " +
+                                    "sticker AP password to connect directly and add a new WiFi network."
+                            } else {
+                                "If this device lost WiFi, join GarageDoor-${device.id} in Android WiFi settings " +
+                                    "first, then tap Connect to add a new WiFi network."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (apUsesSystemDialog && device.lanCredential != null) {
+                            OutlinedTextField(
+                                value = apPasswordInput,
+                                onValueChange = { apPasswordInput = it },
+                                label = { Text("Sticker AP Password") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Button(
+                            onClick = { onConnectAp(apPasswordInput.trim()) },
+                            enabled = !isBusy && device.lanCredential != null &&
+                                (!apUsesSystemDialog || apPasswordInput.trim().length in 8..63)
+                        ) {
+                            Text("Connect to Device AP")
                         }
                     }
                 }
@@ -161,7 +219,7 @@ fun DeviceConfigScreen(
                         },
                         label = { Text("Friendly Name") },
                         singleLine = true,
-                        enabled = device.canUseLan && !isBusy,
+                        enabled = canConfigure && !isBusy,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
@@ -183,7 +241,7 @@ fun DeviceConfigScreen(
                                 sensorInverted = it
                                 sensorInvertedDirty = true
                             },
-                            enabled = device.canUseLan && !isBusy
+                            enabled = canConfigure && !isBusy
                         )
                     }
                     Button(
@@ -192,7 +250,7 @@ fun DeviceConfigScreen(
                             sensorInvertedDirty = false
                             onUpdateDevice(nameInput, sensorInverted)
                         },
-                        enabled = device.canUseLan && !isBusy && nameInput.isNotBlank()
+                        enabled = canConfigure && !isBusy && nameInput.isNotBlank()
                     ) {
                         Text("Save Device Settings")
                     }
@@ -210,7 +268,7 @@ fun DeviceConfigScreen(
                         Text("WiFi Networks", style = MaterialTheme.typography.titleMedium)
                         OutlinedButton(
                             onClick = onScanWifi,
-                            enabled = device.canUseLan && !isBusy
+                            enabled = canConfigure && !isBusy
                         ) {
                             Text("Scan")
                         }
@@ -232,7 +290,7 @@ fun DeviceConfigScreen(
                                 Text("${net.ssid}${if (net.enabled) "" else " (disabled)"}")
                                 IconButton(
                                     onClick = { onDeleteWifi(net.ssid) },
-                                    enabled = device.canUseLan && !isBusy
+                                    enabled = canConfigure && !isBusy
                                 ) {
                                     Icon(Icons.Filled.Delete, contentDescription = "Delete ${net.ssid}")
                                 }
@@ -258,7 +316,7 @@ fun DeviceConfigScreen(
                         onValueChange = { ssidInput = it },
                         label = { Text("SSID") },
                         singleLine = true,
-                        enabled = device.canUseLan && !isBusy,
+                        enabled = canConfigure && !isBusy,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -267,7 +325,7 @@ fun DeviceConfigScreen(
                         label = { Text("Password (blank keeps existing)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        enabled = device.canUseLan && !isBusy,
+                        enabled = canConfigure && !isBusy,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
@@ -275,7 +333,7 @@ fun DeviceConfigScreen(
                             onSaveWifi(ssidInput.trim(), wifiPasswordInput, true)
                             wifiPasswordInput = ""
                         },
-                        enabled = device.canUseLan && !isBusy && ssidInput.isNotBlank()
+                        enabled = canConfigure && !isBusy && ssidInput.isNotBlank()
                     ) {
                         Text("Save WiFi Network")
                     }

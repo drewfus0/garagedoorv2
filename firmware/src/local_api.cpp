@@ -58,13 +58,16 @@ pre{overflow:auto;font-size:.82rem;background:#8882;padding:.5rem;border-radius:
   </div>
 </div>
 <div class="card">
-  <h3>Setup Secret</h3>
-  <p class="hint" id="adoptedNote" hidden>This device is adopted: control it and change its WiFi from the app. The setup secret only works before adoption.</p>
-  <label>64-char hex setup secret (stored in sessionStorage only)
+  <h3 id="authTitle">Setup Secret</h3>
+  <p class="hint" id="adoptedNote" hidden>This device is adopted. Sign in with your User ID and per-user LAN key (admin or manage_users needed for WiFi), or use the Android app.</p>
+  <label id="uidWrap" hidden>User ID (X-User, required when adopted)
+    <input id="uid" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Firebase UID">
+  </label>
+  <label id="secretLabel">64-char hex setup secret (stored in sessionStorage only)
     <input id="secret" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Filled in automatically on the setup network">
   </label>
   <div class="hint" id="secretHint"></div>
-  <button id="btnSaveSecret" type="button">Use Secret</button>
+  <button id="btnSaveSecret" type="button">Use Key</button>
 </div>
 <div class="card">
   <h3>WiFi Networks</h3>
@@ -114,26 +117,37 @@ async function hmacHex(secret,msg){
 }
 async function signedFetch(method,path,obj){
   const secret=sessionStorage.getItem("localSecret")||"";
-  if(!secret)throw new Error("Enter the setup secret first");
+  const uid=(sessionStorage.getItem("lanUid")||"").trim();
+  if(!secret)throw new Error("Enter a key first");
   const ch=await (await fetch("/api/v1/challenge")).json();
   const body=obj!==undefined?JSON.stringify(obj):"";
-  const sig=await hmacHex(secret,method+"\n"+path+"\n"+ch.nonce+"\n"+body);
-  const res=await fetch(path,{method,headers:{"Content-Type":"application/json","X-Nonce":ch.nonce,"X-Signature":sig},body:method==="GET"?undefined:body});
+  const canonical=uid?method+"\n"+path+"\n"+ch.nonce+"\n"+uid+"\n"+body:method+"\n"+path+"\n"+ch.nonce+"\n"+body;
+  const sig=await hmacHex(secret,canonical);
+  const headers={"Content-Type":"application/json","X-Nonce":ch.nonce,"X-Signature":sig};
+  if(uid)headers["X-User"]=uid;
+  const res=await fetch(path,{method,headers,body:method==="GET"?undefined:body});
   const data=await res.json();
-  if(res.status===401)throw new Error("Unauthorized: wrong setup secret, or the device is already adopted (use the app)");
-  if(!res.ok)throw new Error(data.error||("HTTP "+res.status));
+  if(res.status===401)throw new Error(uid?"Unauthorized: wrong User ID or LAN key":"Unauthorized: wrong setup secret, or the device is already adopted (enter User ID and LAN key)");
+  if(!res.ok)throw new Error(data.message||data.error||("HTTP "+res.status));
   return data;
 }
+let isAdopted=false;
 async function loadInfo(){
   const info=await (await fetch("/api/v1/info")).json();
+  isAdopted=!!info.enrolled;
   $("title").textContent=info.name||"Garage Door";
   $("devId").textContent=info.deviceId+" (v"+info.firmwareVersion+")";
   $("mode").textContent=info.mode;
-  $("adoptedNote").hidden=!info.enrolled;
+  $("adoptedNote").hidden=!isAdopted;
+  $("uidWrap").hidden=!isAdopted&&!sessionStorage.getItem("lanUid");
+  $("authTitle").textContent=isAdopted?"LAN Key":"Setup Secret";
+  $("secretLabel").firstChild.textContent=isAdopted?"64-char hex per-user LAN key (stored in sessionStorage only) ":"64-char hex setup secret (stored in sessionStorage only) ";
+  $("secret").placeholder=isAdopted?"64-char hex key from /devices/<id>/lanKeys/<uid>":"Filled in automatically on the setup network";
 }
 async function refreshAll(){
   await loadInfo();
   if(!sessionStorage.getItem("localSecret"))return;
+  if(isAdopted&&!(sessionStorage.getItem("lanUid")||"").trim())return;
   const st=await signedFetch("GET","/api/v1/status");
   $("door").textContent=st.doorState;
   const wifiMeta=st.ssid?"WiFi "+st.ssid+" ("+st.rssi+" dBm)":"RSSI "+st.rssi+" dBm";
@@ -158,19 +172,24 @@ function checkSecret(){
   if(v.length!==64){h.textContent=v.length+" of 64 characters";h.className="hint bad";return false;}
   h.textContent="64 hex characters: format OK";h.className="hint ok";return true;
 }
+$("uid").value=sessionStorage.getItem("lanUid")||"";
 $("secret").value=sessionStorage.getItem("localSecret")||"";
 $("secret").oninput=checkSecret;
 checkSecret();
 $("btnSaveSecret").onclick=()=>{
   const v=cleanSecret($("secret").value);
+  const u=$("uid").value.trim();
   $("secret").value=v;
-  if(!checkSecret()){log("Secret must be exactly 64 hex characters");return;}
+  $("uid").value=u;
+  if(isAdopted&&!u){log("Enter your Firebase User ID");return;}
+  if(!checkSecret()){log("Key must be exactly 64 hex characters");return;}
+  if(u)sessionStorage.setItem("lanUid",u);else sessionStorage.removeItem("lanUid");
   sessionStorage.setItem("localSecret",v);
   refreshAll().then(()=>log("Authenticated")).catch(e=>log(e.message));
 };
 $("btnRefresh").onclick=()=>refreshAll().then(()=>log("Refreshed")).catch(e=>log(e.message));
 $("btnToggle").onclick=()=>signedFetch("POST","/api/v1/toggle",{}).then(r=>log("Toggle: "+JSON.stringify(r))).catch(e=>log(e.message));
-$("btnAddWifi").onclick=()=>signedFetch("POST","/api/v1/wifi/networks",{ssid:$("ssid").value.trim(),password:$("pass").value,enabled:true}).then(r=>{log("Saved WiFi");$("pass").value="";return refreshAll();}).catch(e=>log(e.message));
+$("btnAddWifi").onclick=()=>signedFetch("POST","/api/v1/wifi/networks",{ssid:$("ssid").value.trim(),password:$("pass").value,enabled:true}).then(r=>{log("Saved WiFi"+($("mode").textContent==="ap"?" (device is reconnecting to WiFi...)":""));$("pass").value="";return refreshAll().catch(()=>{});}).catch(e=>log(e.message));
 $("btnScan").onclick=()=>signedFetch("GET","/api/v1/wifi/scan").then(r=>{$("scanOut").hidden=false;$("scanOut").textContent=JSON.stringify(r.networks,null,2);}).catch(e=>log(e.message));
 // On the setup network of an unenrolled device, the device offers its secret (403 otherwise).
 fetch("/api/v1/setup/secret").then(r=>r.ok?r.json():null).catch(()=>null).then(d=>{
