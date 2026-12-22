@@ -107,7 +107,14 @@ fun DeviceConfigScreen(
     var sensorInvertedDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var ssidInput by rememberSaveable { mutableStateOf("") }
     var wifiPasswordInput by rememberSaveable { mutableStateOf("") }
-    var apPasswordInput by rememberSaveable(device.id) { mutableStateOf("") }
+    var apPasswordInput by rememberSaveable(device.id) { mutableStateOf(device.apPassword.orEmpty()) }
+    var apPasswordDirty by rememberSaveable(device.id) { mutableStateOf(false) }
+
+    LaunchedEffect(device.id, device.apPassword) {
+        if (!apPasswordDirty && !device.apPassword.isNullOrBlank()) {
+            apPasswordInput = device.apPassword
+        }
+    }
 
     pendingConfirm?.let { action ->
         val (title, message, confirmLabel) = when (action) {
@@ -407,8 +414,13 @@ fun DeviceConfigScreen(
                                 "No cached LAN key for this device. If it lost WiFi, hold its reset touch pad " +
                                     "for 10 seconds (fast blink) to factory-reset and re-adopt it."
                             } else if (apUsesSystemDialog) {
-                                "If this device lost WiFi and is hosting GarageDoor-${device.id}, enter its " +
-                                    "sticker AP password to connect directly and add a new WiFi network."
+                                if (!device.apPassword.isNullOrBlank()) {
+                                    "If this device lost WiFi and is hosting GarageDoor-${device.id}, its saved " +
+                                        "AP password is ready — tap Connect to add a new WiFi network."
+                                } else {
+                                    "If this device lost WiFi and is hosting GarageDoor-${device.id}, enter its " +
+                                        "setup AP password to connect directly and add a new WiFi network."
+                                }
                             } else {
                                 "If this device lost WiFi, join GarageDoor-${device.id} in Android WiFi settings " +
                                     "first, then tap Connect to add a new WiFi network."
@@ -419,8 +431,13 @@ fun DeviceConfigScreen(
                         if (apUsesSystemDialog && device.lanCredential != null) {
                             OutlinedTextField(
                                 value = apPasswordInput,
-                                onValueChange = { apPasswordInput = it },
-                                label = { Text("Sticker AP Password") },
+                                onValueChange = {
+                                    apPasswordInput = it
+                                    apPasswordDirty = true
+                                },
+                                label = {
+                                    Text(if (!device.apPassword.isNullOrBlank()) "Device AP Password (saved)" else "Device AP Password")
+                                },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 enabled = !isBusy,

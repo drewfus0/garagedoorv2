@@ -73,9 +73,10 @@ fun AdoptDeviceScreen(onBack: () -> Unit, vm: AdoptDeviceViewModel = viewModel()
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
-                "Open a window for the device ID on the board's sticker. Then join its setup WiFi " +
+                "Open a window for the 6-character device ID. Then join its setup WiFi " +
                     "(GarageDoor-<id>) from any phone or laptop and save your home WiFi on the page that opens. " +
-                    "The device registers itself and shows up below; the sticker password proves it is the real board."
+                    "The device registers itself and shows up below. You can optionally enter the sticker password " +
+                    "to cryptographically verify the board."
             )
             if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -110,11 +111,16 @@ private fun OpenWindowForm(busy: Boolean, onOpen: (String, String, Int) -> Unit)
     OutlinedTextField(
         value = password,
         onValueChange = { password = it.trim().take(16) },
-        label = { Text("Setup WiFi password (sticker)") },
+        label = { Text("Setup WiFi password (optional)") },
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrect = false),
-        supportingText = { Text("Stays on this phone; ${password.length} of 16 characters") },
+        supportingText = {
+            Text(
+                if (password.isEmpty()) "Optional — for proof check (stays on this phone)"
+                else "Stays on this phone; ${password.length} of 16 characters"
+            )
+        },
         modifier = Modifier.fillMaxWidth()
     )
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
@@ -134,7 +140,7 @@ private fun OpenWindowForm(busy: Boolean, onOpen: (String, String, Int) -> Unit)
     }
     Button(
         onClick = { onOpen(deviceId, password, minutes); password = "" },
-        enabled = !busy && deviceId.length == 6 && password.length == 16,
+        enabled = !busy && deviceId.length == 6 && (password.isEmpty() || password.length == 16),
         modifier = Modifier.fillMaxWidth()
     ) { Text("Open adoption window") }
 }
@@ -162,25 +168,32 @@ private fun AdoptionCard(
                 val where = listOfNotNull(pending.ip?.let { "at $it" }, pending.firmwareVersion?.let { "firmware $it" })
                 Text("Registered ${where.joinToString(" · ")}".trim(), style = MaterialTheme.typography.bodyMedium)
                 when (row.proof) {
-                    ProofState.UNKNOWN -> {
-                        var pw by rememberSaveable(row.deviceId) { mutableStateOf("") }
-                        OutlinedTextField(
-                            value = pw,
-                            onValueChange = { pw = it.trim().take(16) },
-                            label = { Text("Sticker password to verify") },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrect = false),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedButton(onClick = { onVerify(row.deviceId, pw) }, enabled = pw.length == 16) { Text("Verify") }
-                    }
                     ProofState.MISMATCH -> Text(
                         "The proof does NOT match the sticker password. Do not approve; reject it.",
                         color = MaterialTheme.colorScheme.error
                     )
-                    ProofState.VERIFIED -> {
-                        Text("Sticker password verified.", fontWeight = FontWeight.SemiBold)
+                    ProofState.UNKNOWN, ProofState.VERIFIED -> {
+                        if (row.proof == ProofState.VERIFIED) {
+                            Text("Sticker password verified.", fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Text(
+                                "Confirm the local IP above before approving, or verify with the sticker password.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            var pw by rememberSaveable(row.deviceId) { mutableStateOf("") }
+                            OutlinedTextField(
+                                value = pw,
+                                onValueChange = { pw = it.trim().take(16) },
+                                label = { Text("Optional: sticker password to verify") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrect = false),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedButton(onClick = { onVerify(row.deviceId, pw) }, enabled = pw.length == 16) {
+                                Text("Verify")
+                            }
+                        }
                         var name by rememberSaveable(row.deviceId) { mutableStateOf("") }
                         OutlinedTextField(
                             value = name,

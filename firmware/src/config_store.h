@@ -83,7 +83,7 @@ public:
 
     static void fillRandomBytes(uint8_t *out, size_t len);
     static String deriveDefaultDeviceId();
-    static String deriveApPassword(const String &deviceId);
+    static String newApPassword();
 
 private:
     // Parses one config file into `out`; false if missing or unreadable.

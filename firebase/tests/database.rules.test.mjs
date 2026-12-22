@@ -1256,3 +1256,35 @@ describe("Gated Android app config (/appConfig/android)", () => {
     );
   });
 });
+
+describe("Device AP recovery password (/devices/$id/apPassword)", () => {
+  it("only the owning device can write a valid AP password; admin, ota_reboot, and manage_users can read; toggle-only and unauthorized cannot", async () => {
+    const devA = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    const devB = testEnv.authenticatedContext(DEVICE_B_UID).database();
+
+    await assertSucceeds(set(ref(devA, `/devices/${DEVICE_A_ID}/apPassword`), "0123456789abcdef"));
+    // Too short (< 8 chars for WPA2) or non-string rejected
+    await assertFails(set(ref(devA, `/devices/${DEVICE_A_ID}/apPassword`), "short"));
+    await assertFails(set(ref(devA, `/devices/${DEVICE_A_ID}/apPassword`), 12345678));
+    // Other device and users cannot write
+    await assertFails(set(ref(devB, `/devices/${DEVICE_A_ID}/apPassword`), "0123456789abcdef"));
+    for (const uid of [USER_UID, STRUCTURED_ADMIN_UID, MANAGER_UID, OTA_MEMBER_UID, TOGGLE_MEMBER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, `/devices/${DEVICE_A_ID}/apPassword`), "0123456789abcdef"));
+    }
+
+    // Allowed readers: legacy admin, structured admin, ota_reboot, manage_users
+    for (const uid of [USER_UID, STRUCTURED_ADMIN_UID, OTA_MEMBER_UID, MANAGER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertSucceeds(get(ref(db, `/devices/${DEVICE_A_ID}/apPassword`)));
+    }
+
+    // Denied readers: toggle-only member, unauthorized user, other device, manager on another device
+    for (const uid of [TOGGLE_MEMBER_UID, UNAUTHORIZED_UID, DEVICE_B_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(get(ref(db, `/devices/${DEVICE_A_ID}/apPassword`)));
+    }
+    const mgrDb = testEnv.authenticatedContext(MANAGER_UID).database();
+    await assertFails(get(ref(mgrDb, `/devices/${DEVICE_B_ID}/apPassword`)));
+  });
+});

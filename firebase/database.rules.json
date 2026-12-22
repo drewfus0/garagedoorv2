@@ -317,6 +317,12 @@
           }
         },
 
+        "apPassword": {
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
+          ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
+          ".validate": "newData.isString() && newData.val().length >= 8 && newData.val().length <= 63"
+        },
+
         "ui": {
           ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
           ".write": "auth != null && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",

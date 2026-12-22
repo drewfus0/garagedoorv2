@@ -50,21 +50,10 @@ String ConfigStore::deriveDefaultDeviceId() {
     return String(buf);
 }
 
-String ConfigStore::deriveApPassword(const String &deviceId) {
-    // Derive a unique 16-char WPA2 password from ChipID + FACTORY_AP_SALT via HMAC-SHA256.
-    const char *salt = FACTORY_AP_SALT;
-    uint8_t mac[HMAC_SHA256_BYTES];
-    hmac_sha256_raw(
-        reinterpret_cast<const uint8_t *>(salt),
-        strlen(salt),
-        reinterpret_cast<const uint8_t *>(deviceId.c_str()),
-        deviceId.length(),
-        mac);
-
-    char hex[HMAC_SHA256_HEX_LEN + 1];
-    hmac_bytes_to_hex(mac, HMAC_SHA256_BYTES, hex);
-    // 16 hex chars satisfies WPA2-PSK (8..63 chars) and is unique per device + factory salt.
-    return String(hex).substring(0, 16);
+String ConfigStore::newApPassword() {
+    // 16 random hex chars from the ESP32 hardware TRNG (satisfies WPA2-PSK 8..63 chars).
+    // Never derived from a compiled-in salt, so public OTA binaries contain zero AP secrets.
+    return newLocalSecret().substring(0, 16);
 }
 
 bool ConfigStore::begin() {
@@ -202,7 +191,7 @@ void ConfigStore::applyDefaultsAndBootstrap() {
     }
 
     if (config_.apPassword.length() < 8) {
-        config_.apPassword = deriveApPassword(config_.deviceId);
+        config_.apPassword = newApPassword();
         changed = true;
     }
 

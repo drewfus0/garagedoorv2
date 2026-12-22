@@ -98,11 +98,11 @@ class AdoptDeviceViewModel(
         when {
             !AdoptionProof.isValidDeviceId(id) ->
                 _state.update { it.copy(error = "The device ID is 6 hex characters (0-9, a-f), as on the sticker.") }
-            !AdoptionProof.isValidSetupPassword(pw) ->
-                _state.update { it.copy(error = "The setup WiFi password is 16 hex characters (0-9, a-f).") }
+            pw.isNotEmpty() && !AdoptionProof.isValidSetupPassword(pw) ->
+                _state.update { it.copy(error = "If provided, the setup WiFi password must be 16 hex characters (0-9, a-f).") }
             else -> run {
                 repo.openInvite(id, minutes)
-                passwords[id] = pw
+                if (pw.isNotEmpty()) passwords[id] = pw else passwords.remove(id)
                 rebuild()
                 _state.update { it.copy(message = "Adoption window open for $id.") }
             }
@@ -121,7 +121,7 @@ class AdoptDeviceViewModel(
 
     fun approve(row: AdoptionRow, name: String) {
         val pending = row.pending ?: return
-        if (row.proof != ProofState.VERIFIED) return
+        if (row.proof == ProofState.MISMATCH) return
         run {
             repo.approve(pending, name)
             passwords.remove(row.deviceId)

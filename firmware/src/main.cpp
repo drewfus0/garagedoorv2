@@ -169,8 +169,14 @@ void setup() {
                   cfg.apPassword.c_str());
     Serial.printf("[boot] setupSecret=%s\n", cfg.localSecret.c_str());
 #else
-    Serial.printf("[boot] AP SSID=GarageDoor-%s (secrets redacted; build with -DBENCH_PRINT_SECRETS to print)\n",
-                  cfg.deviceId.c_str());
+    if (!gConfigStore.isEnrolled()) {
+        Serial.printf("[boot] AP SSID=GarageDoor-%s AP Password=%s (unenrolled setup)\n",
+                      cfg.deviceId.c_str(),
+                      cfg.apPassword.c_str());
+    } else {
+        Serial.printf("[boot] AP SSID=GarageDoor-%s (secrets redacted; build with -DBENCH_PRINT_SECRETS to print)\n",
+                      cfg.deviceId.c_str());
+    }
 #endif
     Serial.printf("[boot] freeHeap=%lu maxAlloc=%lu psram=%lu\n",
                   static_cast<unsigned long>(ESP.getFreeHeap()),

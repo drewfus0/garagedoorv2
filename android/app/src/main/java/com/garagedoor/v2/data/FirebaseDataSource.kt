@@ -280,6 +280,7 @@ class FirebaseDataSource(
                                 pingId = child.child("ping").child("id").getValue(String::class.java),
                                 pongId = child.child("pong").child("id").getValue(String::class.java),
                                 lanUserKey = myUid?.let { encodeLanKey(it, child.child("lanKeys").child(it)) },
+                                apPassword = child.child("apPassword").getValue(String::class.java)?.takeIf { it.length >= 8 },
                                 ui = parseDoorUi(child.child("ui")),
                                 accessLevel = DeviceAccessLevel.MANAGE_USERS
                             )
@@ -398,6 +399,19 @@ class FirebaseDataSource(
 
                 listenSubnode(baseRef.child("ui")) { uiSnap ->
                     updateSnapshot(deviceId, level) { cur -> cur.copy(ui = parseDoorUi(uiSnap)) }
+                }
+
+                if (level.canOtaReboot) {
+                    val apRef = baseRef.child("apPassword")
+                    val apListener = object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            val pw = snapshot.getValue(String::class.java)?.takeIf { it.length >= 8 }
+                            updateSnapshot(deviceId, level) { cur -> cur.copy(apPassword = pw) }
+                        }
+                        override fun onCancelled(error: DatabaseError) = Unit
+                    }
+                    apRef.addValueEventListener(apListener)
+                    attached.add(apRef to apListener)
                 }
 
                 if (myUid != null) {

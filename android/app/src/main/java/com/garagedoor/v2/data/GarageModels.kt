@@ -175,6 +175,8 @@ data class CloudDeviceSnapshot(
     val pongId: String? = null,
     /** This user's per-device LAN key from /devices/<id>/lanKeys/<uid>, encoded by [com.garagedoor.v2.local.LanCredential]. */
     val lanUserKey: String? = null,
+    /** Device's WPA2 AP recovery password from /devices/<id>/apPassword (readable by admin / ota_reboot / manage_users). */
+    val apPassword: String? = null,
     val ui: DoorUi? = null,
     val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
 )
@@ -194,6 +196,8 @@ data class GarageDevice(
     val lastAckStatus: String?,
     /** This user's own LAN key (LAN API v2), encoded by [com.garagedoor.v2.local.LanCredential]. */
     val lanUserKey: String? = null,
+    /** Device's WPA2 AP recovery password (synced from RTDB and cached in encrypted PrefsSecretStore). */
+    val apPassword: String? = null,
     val sensorInverted: Boolean = false,
     val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS,
     val lastAckAtSec: Long? = null,

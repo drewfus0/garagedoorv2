@@ -50,8 +50,12 @@ class InMemorySecretStore : LocalSecretStore {
 /** Secret-store id of this user's own LAN key for a device. */
 fun userKeyStoreId(deviceId: String): String = "$deviceId#user"
 
+/** Secret-store id of a device's cached AP recovery password. */
+fun apPasswordStoreId(deviceId: String): String = "$deviceId#ap"
+
 /** Store entries from before per-user keys: shared secrets saved under the bare device id. */
-private fun isLegacySharedSecretId(storeId: String): Boolean = !storeId.endsWith("#user")
+private fun isLegacySharedSecretId(storeId: String): Boolean =
+    !storeId.endsWith("#user") && !storeId.endsWith("#ap")
 
 /**
  * Hybrid LAN-first, Cloud-fallback repository.
@@ -107,6 +111,15 @@ class GarageRepository(
                     } else if (secretStore.getSecret(storeId) != null) {
                         secretStore.removeSecret(storeId)
                     }
+                    val apStoreId = apPasswordStoreId(cloudDev.id)
+                    val apPw = cloudDev.apPassword
+                    if (!apPw.isNullOrBlank()) {
+                        if (secretStore.getSecret(apStoreId) != apPw || apStoreId !in secretStore.cloudSyncedIds()) {
+                            secretStore.saveCloudSecret(apStoreId, apPw)
+                        }
+                    } else if (secretStore.getSecret(apStoreId) != null) {
+                        secretStore.removeSecret(apStoreId)
+                    }
                     cloudDev.ui?.let { uiCache.save(cloudDev.id, it) }
                 }
             }
@@ -140,6 +153,8 @@ class GarageRepository(
                     lastAckStatus = cloud?.lastAckStatus,
                     lanUserKey = cloud?.lanUserKey?.takeIf { it.isNotBlank() }
                         ?: secretStore.getSecret(userKeyStoreId(id)),
+                    apPassword = cloud?.apPassword?.takeIf { it.isNotBlank() }
+                        ?: secretStore.getSecret(apPasswordStoreId(id)),
                     sensorInverted = cachedLan?.dto?.sensorInverted ?: false,
                     accessLevel = cloud?.accessLevel ?: DeviceAccessLevel.MANAGE_USERS,
                     lastAckAtSec = cloud?.lastAckAtSec,
@@ -169,7 +184,7 @@ class GarageRepository(
      * see) and drops the rest, so a revoked user keeps no working LAN credential.
      */
     fun pruneUserKeys(userKeyDeviceIds: Set<String>) {
-        val keep = userKeyDeviceIds.map { userKeyStoreId(it) }.toSet()
+        val keep = userKeyDeviceIds.flatMap { listOf(userKeyStoreId(it), apPasswordStoreId(it)) }.toSet()
         val removed = secretStore.allSecrets().keys - keep
         if (removed.isEmpty()) return
         removed.forEach { secretStore.removeSecret(it) }

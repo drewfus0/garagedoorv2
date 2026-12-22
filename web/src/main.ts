@@ -1022,22 +1022,24 @@ function renderAdoptions(): void {
       const proof = document.createElement("strong");
       if (verified === true) proof.textContent = "Sticker password verified.";
       else if (verified === false) proof.textContent = "Proof does NOT match the sticker password. Do not approve.";
-      else proof.textContent = "Enter the sticker password to verify it.";
+      else proof.textContent = "Confirm the local IP above before approving, or verify with the sticker password.";
       info.append(proof);
       card.append(info);
 
       if (verified === undefined) {
+        const verifyRow = document.createElement("div");
+        verifyRow.className = "btn-row";
         const pw = document.createElement("input");
         pw.type = "text";
         pw.className = "mono";
         pw.maxLength = 16;
         pw.spellcheck = false;
         pw.autocapitalize = "none";
-        pw.placeholder = "Setup WiFi password";
+        pw.placeholder = "Optional: sticker password";
         pw.autocomplete = "off";
         const check = document.createElement("button");
         check.type = "button";
-        check.className = "btn btn-sm";
+        check.className = "btn btn-sm btn-secondary";
         check.textContent = "Verify";
         check.addEventListener("click", () => {
           const value = pw.value.trim().toLowerCase();
@@ -1048,8 +1050,11 @@ function renderAdoptions(): void {
           adoptPasswords.set(deviceId, value);
           void verifyPendingProofs().then(renderAdoptions);
         });
-        actions.append(pw, check);
-      } else if (verified) {
+        verifyRow.append(pw, check);
+        card.append(verifyRow);
+      }
+
+      if (verified !== false) {
         const name = document.createElement("input");
         name.type = "text";
         name.maxLength = 64;
@@ -1099,8 +1104,9 @@ adoptForm.addEventListener("submit", async (event) => {
   const minutes = Number(adoptWindowSelect.value) || DEFAULT_ADOPTION_WINDOW_MINUTES;
   let error = "";
   if (!DEVICE_ID_PATTERN.test(deviceId)) error = "The device ID is 6 hex characters (0-9, a-f), as on the sticker.";
-  else if (!SETUP_PASSWORD_PATTERN.test(password)) error = "The setup WiFi password is 16 hex characters (0-9, a-f).";
-  else if (!currentUser) error = "Not signed in.";
+  else if (password && !SETUP_PASSWORD_PATTERN.test(password)) {
+    error = "If provided, the setup WiFi password must be 16 hex characters (0-9, a-f).";
+  } else if (!currentUser) error = "Not signed in.";
   if (error) {
     adoptErrorEl.textContent = error;
     adoptErrorEl.hidden = false;
@@ -1109,7 +1115,8 @@ adoptForm.addEventListener("submit", async (event) => {
   btnAdoptOpen.disabled = true;
   try {
     await openAdoptionInvite(deviceId, minutes, currentUser!.uid);
-    adoptPasswords.set(deviceId, password);
+    if (password) adoptPasswords.set(deviceId, password);
+    else adoptPasswords.delete(deviceId);
     adoptForm.reset();
     adoptWindowSelect.value = String(DEFAULT_ADOPTION_WINDOW_MINUTES);
     showStatus(`Adoption window open for ${deviceId}.`, 4000);

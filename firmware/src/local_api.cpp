@@ -442,6 +442,11 @@ void LocalApi::handleStatus() {
 }
 
 void LocalApi::handleToggle() {
+    if (!isEnrolled()) {
+        sendJson(403, F("{\"error\":\"device_not_adopted\"}"));
+        return;
+    }
+
     String body = server_.arg("plain");
     if (!verifyHmac("POST", "/api/v1/toggle", body, LAN_LEVEL_TOGGLE)) {
         return;

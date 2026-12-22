@@ -26,8 +26,9 @@ constexpr uint32_t PONG_MIN_INTERVAL_MS = 5000U;
 constexpr uint32_t LAN_RECHECK_INTERVAL_MS = 60UL * 60UL * 1000UL;  // every stored key vs Firebase
 constexpr uint32_t LAN_STEP_TIMEOUT_MS = 20000U;
 constexpr uint32_t LAN_RETRY_BACKOFF_MS = 30000U;  // after a failed check (not a poll)
-constexpr uint32_t ADOPT_POST_INTERVAL_MS = 30000U;   // pending record (fails until an invite is open)
-constexpr uint32_t ADOPT_PROBE_INTERVAL_MS = 10000U;  // "has an admin mapped me yet?"
+constexpr uint32_t ADOPT_POST_MIN_MS = 15000U;         // pending record (backs off when no invite is open)
+constexpr uint32_t ADOPT_PROBE_MIN_MS = 10000U;        // "has an admin mapped me yet?"
+constexpr uint32_t ADOPT_RETRY_MAX_MS = 5UL * 60UL * 1000UL;  // cap adoption retries at 5 min
 constexpr uint32_t SIGNUP_RETRY_MS = 60000U;
 // Bounds a stalled TLS handshake (the ESP32 default is 120 s, which would freeze loop()).
 constexpr int TLS_HANDSHAKE_TIMEOUT_SEC = 15;
@@ -188,6 +189,9 @@ void CloudClient::stop() {
     adoptNameDone_ = false;
     adoptProbeOk_ = 0;
     adoptPostAtMs_ = 0;
+    adoptProbeAtMs_ = 0;
+    adoptPostIntervalMs_ = ADOPT_POST_MIN_MS;
+    adoptProbeIntervalMs_ = ADOPT_PROBE_MIN_MS;
     stopped_ = true;
     ready_ = false;
     started_ = false;
@@ -412,6 +416,10 @@ void CloudClient::publishMeta() {
 
     String path = "/devices/" + cfg.deviceId + "/meta";
     impl_->db.set<object_t>(impl_->restClient, path.c_str(), object_t(json.c_str()), onFirebaseResult, "setMeta");
+    if (cfg.apPassword.length() >= 8) {
+        String apPath = "/devices/" + cfg.deviceId + "/apPassword";
+        impl_->db.set<String>(impl_->restClient, apPath.c_str(), cfg.apPassword, onFirebaseResult, "setApPassword");
+    }
     lastPublishedIp_ = currentIp;
 }
 
@@ -1033,16 +1041,26 @@ void CloudClient::onAdoptionResult(const String &tag, const String *payload, con
     if (tag == "adoptPost") {
         if (payload != nullptr) {
             Serial.println(F("[adopt] Posted the pending adoption record"));
+            // Record is now live: probe promptly for admin approval, and back off re-posting.
+            adoptProbeIntervalMs_ = ADOPT_PROBE_MIN_MS;
+            adoptPostIntervalMs_ = ADOPT_RETRY_MAX_MS;
+        } else {
+            // Failure is normal until an admin opens an invite (or once the record already exists).
+            uint32_t next = adoptPostIntervalMs_ * 2U;
+            adoptPostIntervalMs_ = next > ADOPT_RETRY_MAX_MS ? ADOPT_RETRY_MAX_MS : next;
         }
-        // Failure is normal until an admin opens an invite (or once the record already exists).
     } else if (tag == "adoptProbe") {
         if (payload != nullptr) {
             // Our own subtree is readable: the admin mapped this account. Two clean reads in a row
             // (10 s apart) before acting, so a late refusal can still cancel it.
+            adoptProbeIntervalMs_ = ADOPT_PROBE_MIN_MS;
             if (++adoptProbeOk_ >= 2) {
                 adoptApproved_ = true;
                 Serial.println(F("[adopt] Adopted by an admin"));
             }
+        } else {
+            uint32_t next = adoptProbeIntervalMs_ * 2U;
+            adoptProbeIntervalMs_ = next > ADOPT_RETRY_MAX_MS ? ADOPT_RETRY_MAX_MS : next;
         }
     } else if (tag == "adoptName") {
         char value[65];
@@ -1086,15 +1104,15 @@ void CloudClient::serviceAdoption(uint32_t nowMs) {
         return;
     }
 
-    if ((uint32_t)(nowMs - adoptProbeAtMs_) >= ADOPT_PROBE_INTERVAL_MS) {
-        adoptProbeAtMs_ = nowMs;
+    if (adoptProbeAtMs_ == 0U || (uint32_t)(nowMs - adoptProbeAtMs_) >= adoptProbeIntervalMs_) {
+        adoptProbeAtMs_ = nowMs == 0U ? 1U : nowMs;
         String path = "/devices/" + deviceId + "/meta";
         adoptBusy_ = true;
         impl_->db.get(impl_->restClient, path.c_str(), onFirebaseResult, false, "adoptProbe");
         return;
     }
 
-    if (adoptPostAtMs_ == 0U || (uint32_t)(nowMs - adoptPostAtMs_) >= ADOPT_POST_INTERVAL_MS) {
+    if (adoptPostAtMs_ == 0U || (uint32_t)(nowMs - adoptPostAtMs_) >= adoptPostIntervalMs_) {
         adoptPostAtMs_ = nowMs == 0U ? 1U : nowMs;
         String uid = impl_->app.getUid();
         char proof[65];

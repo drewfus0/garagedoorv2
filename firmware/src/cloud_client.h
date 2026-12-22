@@ -148,6 +148,8 @@ private:
     uint32_t signupRetryAtMs_ = 0;
     uint32_t adoptPostAtMs_ = 0;
     uint32_t adoptProbeAtMs_ = 0;
+    uint32_t adoptPostIntervalMs_ = 15000U;
+    uint32_t adoptProbeIntervalMs_ = 10000U;
     bool adoptBusy_ = false;
     uint32_t adoptBusyAtMs_ = 0;
     bool adoptApproved_ = false;
