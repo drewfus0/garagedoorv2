@@ -25,6 +25,7 @@ interface CloudGarageApi {
     fun observeDevices(): Flow<CloudSyncState>
     fun observeAllUsers(): Flow<List<UserAccessRecord>>
     fun observeAccessRequests(): Flow<List<AccessRequestRecord>>
+    fun observeAndroidAppConfig(): Flow<AndroidAppConfig?> = flowOf(null)
     suspend fun syncDeviceDirectory(
         devices: List<DeviceDirectoryEntry>,
         existing: List<DeviceDirectoryEntry>
@@ -446,6 +447,37 @@ class FirebaseDataSource(
                 is SelfAccessState.Allowed -> observeDevicesForAccess(selfState.access)
             }
         }
+
+    override fun observeAndroidAppConfig(): Flow<AndroidAppConfig?> = callbackFlow {
+        val cfgRef = database.getReference("appConfig/android")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!snapshot.exists()) {
+                    trySend(null)
+                    return
+                }
+                val rawUrl = snapshot.child("playStoreUrl").getValue(String::class.java)?.trim()
+                val playStoreUrl = rawUrl?.takeIf { it.startsWith("https://play.google.com/") }
+                val versionName = snapshot.child("versionName").getValue(String::class.java)?.trim()?.ifBlank { null }
+                val versionCode = snapshot.child("versionCode").getValue(Int::class.java)
+                val notes = snapshot.child("notes").getValue(String::class.java)?.trim()?.ifBlank { null }
+                trySend(
+                    AndroidAppConfig(
+                        playStoreUrl = playStoreUrl,
+                        versionName = versionName,
+                        versionCode = versionCode,
+                        notes = notes
+                    )
+                )
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                trySend(null)
+            }
+        }
+        cfgRef.addValueEventListener(listener)
+        awaitClose { cfgRef.removeEventListener(listener) }
+    }
 
     override fun observeAllUsers(): Flow<List<UserAccessRecord>> = callbackFlow {
         val usersRef = database.getReference("accessControl/users")

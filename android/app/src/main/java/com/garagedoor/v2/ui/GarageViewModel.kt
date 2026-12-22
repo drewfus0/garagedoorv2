@@ -9,6 +9,7 @@ import com.garagedoor.v2.BuildConfig
 import com.garagedoor.v2.auth.GoogleSignInErrors
 import com.garagedoor.v2.GarageApp
 import com.garagedoor.v2.data.AccessRequestRecord
+import com.garagedoor.v2.data.AndroidAppConfig
 import com.garagedoor.v2.data.CloudSyncState
 import com.garagedoor.v2.data.ControlRoute
 import com.garagedoor.v2.data.DeviceAccessLevel
@@ -83,7 +84,9 @@ data class GarageUiState(
     /** Latest published firmware per OTA board, for the "update available" hint. */
     val latestFirmwareByBoard: Map<String, String?> = emptyMap(),
     /** Ping-based presence per device id (see DevicePresence); absent means the heartbeat decides. */
-    val presenceByDevice: Map<String, DevicePresence.Presence> = emptyMap()
+    val presenceByDevice: Map<String, DevicePresence.Presence> = emptyMap(),
+    /** Latest published Android app info from /appConfig/android (Play Store link & version). */
+    val androidAppConfig: AndroidAppConfig? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -202,6 +205,18 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }.collect { users ->
                 _uiState.update { it.copy(allUsers = users) }
+            }
+        }
+
+        viewModelScope.launch {
+            selfAccessFlow.flatMapLatest { selfState ->
+                if (selfState is SelfAccessState.Allowed) {
+                    firebaseSource.observeAndroidAppConfig()
+                } else {
+                    flowOf(null)
+                }
+            }.collect { cfg ->
+                _uiState.update { it.copy(androidAppConfig = cfg) }
             }
         }
 

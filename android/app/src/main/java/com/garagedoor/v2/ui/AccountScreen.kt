@@ -3,6 +3,8 @@ package com.garagedoor.v2.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.garagedoor.v2.BuildConfig
 import com.garagedoor.v2.data.DeviceAccessLevel
 import com.garagedoor.v2.data.SelfAccessState
+import com.garagedoor.v2.update.FirmwareVersions
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -348,21 +351,77 @@ fun AccountScreen(
                 }
             }
 
-            // App info card
+            // App info & Play Store update check card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("RainbowGarage v2", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = "Version ${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    val appCfg = state.androidAppConfig
+                    val updateAvailable = when {
+                        appCfg?.versionCode != null -> appCfg.versionCode > BuildConfig.VERSION_CODE
+                        !appCfg?.versionName.isNullOrBlank() ->
+                            FirmwareVersions.availableUpdate(BuildConfig.VERSION_NAME, appCfg?.versionName) != null
+                        else -> false
+                    }
+                    val hasRemoteVersion = appCfg?.versionCode != null || !appCfg?.versionName.isNullOrBlank()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("RainbowGarage v2", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Installed: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (hasRemoteVersion) {
+                            StatusPill(
+                                label = if (updateAvailable) "Update Available" else "Up to Date",
+                                active = !updateAvailable,
+                                activeBg = StatusPalette.closedBg(),
+                                activeFg = StatusPalette.closedFg()
+                            )
+                        }
+                    }
+
+                    if (updateAvailable && appCfg != null) {
+                        val latestLabel = appCfg.versionName?.let { "v$it" }
+                            ?: appCfg.versionCode?.let { "build $it" }
+                            ?: "newer version"
+                        Text(
+                            text = "Latest version: $latestLabel" +
+                                (appCfg.versionCode?.let { " ($it)" } ?: ""),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        appCfg.notes?.let { notes ->
+                            Text(
+                                text = notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        appCfg.playStoreUrl?.let { url ->
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Update on Google Play")
+                            }
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))

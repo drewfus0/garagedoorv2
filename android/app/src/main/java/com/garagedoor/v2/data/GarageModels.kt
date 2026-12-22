@@ -118,6 +118,13 @@ data class DeviceDirectoryEntry(
     val name: String
 )
 
+data class AndroidAppConfig(
+    val playStoreUrl: String? = null,
+    val versionName: String? = null,
+    val versionCode: Int? = null,
+    val notes: String? = null
+)
+
 data class AccessRequestRecord(
     val uid: String,
     val email: String,
