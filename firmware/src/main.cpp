@@ -251,13 +251,25 @@ void loop() {
         runVerifiedOta();
     }
 
-    // 7. Cloud-requested clean reboot (only when relay is idle).
-    if (!relay_controller_is_energized(&gRelay) && gCloud.consumeRebootRequested()) {
-        digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
-        Serial.println(F("[boot] Restarting per cloud reboot command..."));
-        Serial.flush();
-        delay(100);
-        ESP.restart();
+    // 7. Cloud-requested clean reboot or remote factory reset (only when relay is idle).
+    if (!relay_controller_is_energized(&gRelay)) {
+        bool keepWifi = true;
+        if (gCloud.consumeFactoryResetRequested(keepWifi)) {
+            Serial.printf("[reset] Remote factory reset executing (%s)\n", keepWifi ? "keep WiFi" : "everything");
+            digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
+            gCloud.stop();
+            gConfigStore.factoryReset(keepWifi);
+            Serial.flush();
+            delay(100);
+            ESP.restart();
+        }
+        if (gCloud.consumeRebootRequested()) {
+            digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
+            Serial.println(F("[boot] Restarting per cloud reboot command..."));
+            Serial.flush();
+            delay(100);
+            ESP.restart();
+        }
     }
 
     // 8. Factory-reset touch pad (acts on release; reboots after a reset).

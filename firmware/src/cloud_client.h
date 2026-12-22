@@ -44,6 +44,7 @@ public:
 
     bool consumeOtaRequested();
     bool consumeRebootRequested();
+    bool consumeFactoryResetRequested(bool &outKeepWifi);
 
     // Called from the Firebase result callback with the outcome of a LAN key sync read.
     void onLanSyncResult(const String &tag, const String *payload);
@@ -161,6 +162,9 @@ private:
     bool otaRequested_ = false;
     bool rebootRequested_ = false;
     uint32_t rebootRequestedAtMs_ = 0;
+    bool factoryResetRequested_ = false;
+    bool factoryResetKeepWifi_ = true;
+    uint32_t factoryResetRequestedAtMs_ = 0;
 
 };
 

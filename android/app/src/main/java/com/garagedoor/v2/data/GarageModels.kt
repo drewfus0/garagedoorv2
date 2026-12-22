@@ -66,7 +66,11 @@ enum class DeviceAction(val wireValue: String) {
     OTA_UPDATE("ota_update"),
     REBOOT("reboot"),
     /** Asks the device to re-check every per-user LAN key now (sent after someone's access is reduced). */
-    LAN_RECHECK("lan_recheck")
+    LAN_RECHECK("lan_recheck"),
+    /** Global Admin only: wipe adoption/LAN keys on the device while keeping saved WiFi. */
+    FACTORY_RESET_KEEP_WIFI("factory_reset_keep_wifi"),
+    /** Global Admin only: wipe everything on the device including WiFi. */
+    FACTORY_RESET("factory_reset")
 }
 
 enum class ControlRoute {

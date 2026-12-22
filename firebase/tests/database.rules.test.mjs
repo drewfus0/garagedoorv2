@@ -1289,3 +1289,74 @@ describe("Device AP recovery password (/devices/$id/apPassword)", () => {
     await assertFails(get(ref(mgrDb, `/devices/${DEVICE_B_ID}/apPassword`)));
   });
 });
+
+describe("Global Admin remote factory reset and device revoke", () => {
+  it("only global admins can send factory_reset / factory_reset_keep_wifi; device can ack factory_resetting", async () => {
+    const adminDb = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    for (const action of ["factory_reset_keep_wifi", "factory_reset"]) {
+      await assertSucceeds(
+        set(ref(adminDb, `/devices/${DEVICE_A_ID}/command`), {
+          id: `cmd-${action}-1234`,
+          action,
+          requestedAtMs: serverTimestamp(),
+          requestedBy: STRUCTURED_ADMIN_UID,
+        })
+      );
+    }
+
+    for (const uid of [MANAGER_UID, OTA_MEMBER_UID, TOGGLE_MEMBER_UID, UNAUTHORIZED_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      for (const action of ["factory_reset_keep_wifi", "factory_reset"]) {
+        await assertFails(
+          set(ref(db, `/devices/${DEVICE_A_ID}/command`), {
+            id: `cmd-bad-${action}`,
+            action,
+            requestedAtMs: serverTimestamp(),
+            requestedBy: uid,
+          })
+        );
+      }
+    }
+
+    const devA = testEnv.authenticatedContext(DEVICE_A_UID).database();
+    await assertSucceeds(
+      set(ref(devA, `/devices/${DEVICE_A_ID}/commandAck`), {
+        id: "cmd-factory_reset-1234",
+        status: "factory_resetting",
+        handledAtSec: 1730000100,
+      })
+    );
+  });
+
+  it("only global admins can delete /devices/$id and revoke a device cleanly", async () => {
+    for (const uid of [MANAGER_UID, OTA_MEMBER_UID, TOGGLE_MEMBER_UID, UNAUTHORIZED_UID, DEVICE_A_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(remove(ref(db, `/devices/${DEVICE_A_ID}`)));
+    }
+
+    // Admin still cannot overwrite /devices/$id with arbitrary data, only delete it
+    const adminDb = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertFails(set(ref(adminDb, `/devices/${DEVICE_A_ID}`), { meta: { name: "Tampered" } }));
+
+    // Seed a 6-hex device with matching deviceOwners + devices mapping and revoke it in one atomic update
+    const HEX_ID = "a1b2c3";
+    const HEX_UID = "device-uid-hex";
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await update(ref(context.database(), "/"), {
+        [`accessControl/devices/${HEX_UID}`]: HEX_ID,
+        [`accessControl/deviceOwners/${HEX_ID}`]: HEX_UID,
+        [`deviceDirectory/${HEX_ID}`]: { name: "Side Garage" },
+        [`devices/${HEX_ID}/meta`]: { name: "Side Garage" },
+      });
+    });
+
+    await assertSucceeds(
+      update(ref(adminDb, "/"), {
+        [`accessControl/devices/${HEX_UID}`]: null,
+        [`accessControl/deviceOwners/${HEX_ID}`]: null,
+        [`deviceDirectory/${HEX_ID}`]: null,
+        [`devices/${HEX_ID}`]: null,
+      })
+    );
+  });
+});

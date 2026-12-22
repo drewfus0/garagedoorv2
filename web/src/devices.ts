@@ -1,10 +1,16 @@
-import { onValue, ref, serverTimestamp, set, type Unsubscribe } from "firebase/database";
+import { get, onValue, ref, serverTimestamp, set, update, type Unsubscribe } from "firebase/database";
 import { db } from "./firebase";
 import { type DoorColor, type DoorIcon } from "./doorTheme";
-import { type CurrentUserAccess, type DeviceAccessLevel } from "./users";
+import { type CurrentUserAccess, type DeviceAccessLevel, type UserAccessRecord } from "./users";
 
 export type DoorState = "open" | "closed" | "unknown";
-export type DeviceAction = "toggle" | "ota_update" | "reboot" | "lan_recheck";
+export type DeviceAction =
+  | "toggle"
+  | "ota_update"
+  | "reboot"
+  | "lan_recheck"
+  | "factory_reset_keep_wifi"
+  | "factory_reset";
 
 export interface DeviceMeta {
   name?: string;
@@ -313,4 +319,31 @@ export async function updateDeviceUi(deviceId: string, ui: { color: DoorColor; i
     color: ui.color,
     icon: ui.icon,
   });
+}
+
+/**
+ * Global Admin only: revokes a device's Firebase mapping and removes its RTDB node, directory entry,
+ * pending adoption records, and any per-device member/manager grants in one atomic update.
+ */
+export async function revokeAndRemoveDevice(deviceId: string, users: UserAccessRecord[]): Promise<void> {
+  const ownerSnap = await get(ref(db, `/accessControl/deviceOwners/${deviceId}`));
+  const ownerUid = typeof ownerSnap.val() === "string" ? (ownerSnap.val() as string) : null;
+
+  const updates: Record<string, null> = {
+    [`deviceDirectory/${deviceId}`]: null,
+    [`devices/${deviceId}`]: null,
+    [`adoptionInvites/${deviceId}`]: null,
+    [`pendingAdoptions/${deviceId}`]: null,
+  };
+  if (ownerUid) {
+    updates[`accessControl/devices/${ownerUid}`] = null;
+    updates[`accessControl/deviceOwners/${deviceId}`] = null;
+  }
+  for (const u of users) {
+    if (u.role !== "admin" && u.devices[deviceId]) {
+      updates[`accessControl/users/${u.uid}/devices/${deviceId}`] = null;
+      updates[`accessControl/managers/${u.uid}/${deviceId}`] = null;
+    }
+  }
+  await update(ref(db, "/"), updates);
 }

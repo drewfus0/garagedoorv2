@@ -24,7 +24,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -63,6 +65,26 @@ import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.local.SavedWifiNetworkDto
 import com.garagedoor.v2.local.ScannedWifiNetworkDto
 import com.garagedoor.v2.update.FirmwareVersions
+import kotlinx.coroutines.delay
+
+private enum class ResetLevel(val label: String, val description: String) {
+    DEVICE(
+        "Reset device",
+        "Wipes adoption, Firebase login, and LAN keys while keeping saved WiFi networks."
+    ),
+    DEVICE_WIFI(
+        "Reset + WiFi",
+        "Wipes everything on the controller including saved WiFi; restarts into setup AP mode."
+    ),
+    DEVICE_WIFI_REVOKE(
+        "Reset + WiFi + Revoke",
+        "Sends a full device + WiFi reset, waits briefly for the controller to receive it, then asks to confirm revoking it from Firebase."
+    ),
+    REVOKE_NOW(
+        "Revoke now (no wait)",
+        "Immediately revokes Firebase access and removes this door without waiting for the controller (for offline or retired hardware)."
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -73,6 +95,7 @@ fun DeviceConfigScreen(
     latestFirmwareByBoard: Map<String, String?>,
     offlineLanMode: Boolean,
     allowCloudActions: Boolean,
+    isGlobalAdmin: Boolean,
     isBusy: Boolean,
     isApRecoveryConnected: Boolean,
     apUsesSystemDialog: Boolean,
@@ -87,7 +110,8 @@ fun DeviceConfigScreen(
     onDeleteWifi: (String) -> Unit,
     onUpdateDevice: (String, Boolean) -> Unit,
     onUpdateUi: (DoorColor, DoorIcon) -> Unit,
-    onCloudAction: (DeviceAction) -> Unit
+    onCloudAction: (DeviceAction) -> Unit,
+    onRevokeDevice: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     BackHandler(onBack = onBack)
@@ -101,6 +125,94 @@ fun DeviceConfigScreen(
         )
     } else null
     var pendingConfirm by remember { mutableStateOf<DeviceAction?>(null) }
+    var selectedResetLevel by rememberSaveable(device.id) { mutableStateOf(ResetLevel.DEVICE) }
+    var showConfirmReset by remember { mutableStateOf<ResetLevel?>(null) }
+    var showConfirmRevoke by remember { mutableStateOf(false) }
+    var revokeCountdownSec by remember(device.id) { mutableStateOf<Int?>(null) }
+    var preResetAckId by remember(device.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(revokeCountdownSec) {
+        val sec = revokeCountdownSec ?: return@LaunchedEffect
+        if (sec <= 0) {
+            revokeCountdownSec = null
+            showConfirmRevoke = true
+        } else {
+            delay(1_000L)
+            revokeCountdownSec = sec - 1
+        }
+    }
+
+    LaunchedEffect(revokeCountdownSec, device.lastAckId, device.lastAckStatus) {
+        if (revokeCountdownSec != null &&
+            device.lastAckStatus == "factory_resetting" &&
+            device.lastAckId != preResetAckId
+        ) {
+            revokeCountdownSec = null
+            showConfirmRevoke = true
+        }
+    }
+
+    showConfirmReset?.let { level ->
+        val keepWifi = level == ResetLevel.DEVICE
+        AlertDialog(
+            onDismissRequest = { showConfirmReset = null },
+            title = { Text(if (keepWifi) "Reset ${device.name} (keep WiFi)?" else "Reset ${device.name} + WiFi?") },
+            text = {
+                Text(
+                    if (keepWifi) {
+                        "The controller will wipe its adoption, Firebase login, and LAN keys while keeping saved WiFi networks, then reboot."
+                    } else {
+                        "The controller will wipe its adoption, Firebase login, LAN keys, and all saved WiFi networks, then reboot into setup AP mode."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        showConfirmReset = null
+                        preResetAckId = device.lastAckId
+                        onCloudAction(if (keepWifi) DeviceAction.FACTORY_RESET_KEEP_WIFI else DeviceAction.FACTORY_RESET)
+                        if (level == ResetLevel.DEVICE_WIFI_REVOKE) {
+                            revokeCountdownSec = 10
+                        }
+                    }
+                ) {
+                    Text(if (keepWifi) "Reset Device" else "Reset Device + WiFi")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmReset = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showConfirmRevoke) {
+        AlertDialog(
+            onDismissRequest = { showConfirmRevoke = false },
+            title = { Text("Revoke & remove ${device.name}?") },
+            text = {
+                Text(
+                    "This immediately revokes the device's Firebase credentials, deletes its RTDB node, " +
+                        "and removes it from all users' dashboards."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        showConfirmRevoke = false
+                        onRevokeDevice()
+                    }
+                ) {
+                    Text("Revoke & Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmRevoke = false }) { Text("Cancel") }
+            }
+        )
+    }
     var nameInput by rememberSaveable(device.id) { mutableStateOf(device.name) }
     var nameDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var sensorInverted by rememberSaveable(device.id) { mutableStateOf(device.sensorInverted) }
@@ -584,6 +696,85 @@ fun DeviceConfigScreen(
                         enabled = canConfigure && !isBusy && ssidInput.isNotBlank()
                     ) {
                         Text("Save WiFi Network")
+                    }
+                }
+            }
+
+            // Reset / Revoke Device (Global Admin only)
+            if (isGlobalAdmin && allowCloudActions && !offlineLanMode) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Reset / Revoke Device", style = MaterialTheme.typography.titleMedium)
+
+                        val countdown = revokeCountdownSec
+                        if (countdown != null) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Reset sent — waiting ${countdown}s for device to receive it…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                            onClick = {
+                                                revokeCountdownSec = null
+                                                showConfirmRevoke = true
+                                            }
+                                        ) {
+                                            Text("Revoke Now")
+                                        }
+                                        OutlinedButton(onClick = { revokeCountdownSec = null }) {
+                                            Text("Cancel Revoke")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                for (level in ResetLevel.entries) {
+                                    FilterChip(
+                                        selected = selectedResetLevel == level,
+                                        onClick = { selectedResetLevel = level },
+                                        label = { Text(level.label) }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = selectedResetLevel.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                enabled = !isBusy,
+                                onClick = {
+                                    if (selectedResetLevel == ResetLevel.REVOKE_NOW) {
+                                        showConfirmRevoke = true
+                                    } else {
+                                        showConfirmReset = selectedResetLevel
+                                    }
+                                }
+                            ) {
+                                Text("Continue")
+                            }
+                        }
                     }
                 }
             }

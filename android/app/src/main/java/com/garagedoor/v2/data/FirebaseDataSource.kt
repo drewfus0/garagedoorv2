@@ -43,6 +43,8 @@ interface CloudGarageApi {
     suspend fun requestLanKey(deviceId: String): Result<Unit>
     suspend fun updateDeviceUi(deviceId: String, ui: DoorUi): Result<Unit> =
         Result.failure(UnsupportedOperationException("updateDeviceUi not supported"))
+    suspend fun revokeAndRemoveDevice(deviceId: String, users: List<UserAccessRecord>): Result<Unit> =
+        Result.failure(UnsupportedOperationException("revokeAndRemoveDevice not supported"))
     suspend fun submitAccessRequest(
         displayName: String,
         note: String,
@@ -825,4 +827,32 @@ class FirebaseDataSource(
             .await()
         Unit
     }
+
+    override suspend fun revokeAndRemoveDevice(deviceId: String, users: List<UserAccessRecord>): Result<Unit> =
+        runCatching {
+            val ownerUid = database.getReference("accessControl/deviceOwners")
+                .child(deviceId)
+                .get()
+                .await()
+                .getValue(String::class.java)
+
+            val updates = mutableMapOf<String, Any?>(
+                "deviceDirectory/$deviceId" to null,
+                "devices/$deviceId" to null,
+                "adoptionInvites/$deviceId" to null,
+                "pendingAdoptions/$deviceId" to null
+            )
+            if (!ownerUid.isNullOrBlank()) {
+                updates["accessControl/devices/$ownerUid"] = null
+                updates["accessControl/deviceOwners/$deviceId"] = null
+            }
+            for (u in users) {
+                if (!u.isAdmin && u.devices.containsKey(deviceId)) {
+                    updates["accessControl/users/${u.uid}/devices/$deviceId"] = null
+                    updates["accessControl/managers/${u.uid}/$deviceId"] = null
+                }
+            }
+            database.reference.updateChildren(updates).await()
+            Unit
+        }
 }

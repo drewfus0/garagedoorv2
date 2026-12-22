@@ -20,7 +20,10 @@ typedef enum {
     CMD_ACTION_REBOOT = 3,
     /* 4 was rotate_secret, removed with the shared LAN secret in 2.1.0-alpha.18. */
     // Re-check every per-user LAN key against Firebase now (sent after someone's access is reduced).
-    CMD_ACTION_LAN_RECHECK = 5
+    CMD_ACTION_LAN_RECHECK = 5,
+    // Remote factory reset (Global Admin only): wipe adoption/LAN keys (keep WiFi) or wipe everything.
+    CMD_ACTION_FACTORY_RESET_KEEP_WIFI = 6,
+    CMD_ACTION_FACTORY_RESET = 7
 } CommandAction;
 
 typedef enum {

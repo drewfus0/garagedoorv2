@@ -887,6 +887,27 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun revokeAndRemoveDevice(device: GarageDevice) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isConfigBusy = true) }
+            val res = firebaseSource.revokeAndRemoveDevice(device.id, _uiState.value.allUsers)
+            res.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            selectedConfigDeviceId = if (it.selectedConfigDeviceId == device.id) null else it.selectedConfigDeviceId,
+                            statusMessage = "Revoked and removed ${device.name}"
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update { it.copy(statusMessage = e.message ?: "Failed to revoke device") }
+                }
+            )
+            _uiState.update { it.copy(isConfigBusy = false) }
+        }
+    }
+
     fun updateDeviceSettings(device: GarageDevice, name: String, sensorInverted: Boolean) {
         val (api, endpoint) = configTarget(device) ?: return
         val secret = device.lanCredential ?: return

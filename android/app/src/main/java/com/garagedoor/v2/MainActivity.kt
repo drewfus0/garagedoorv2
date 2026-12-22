@@ -77,6 +77,7 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
 
     when {
         selectedDevice != null -> {
+            val isGlobalAdmin = (state.selfAccess as? SelfAccessState.Allowed)?.access?.isAdmin == true
             DeviceConfigScreen(
                 device = selectedDevice,
                 savedNetworks = state.savedWifiNetworks,
@@ -84,6 +85,7 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 latestFirmwareByBoard = state.latestFirmwareByBoard,
                 offlineLanMode = state.offlineLanMode,
                 allowCloudActions = !state.offlineLanMode && state.user != null,
+                isGlobalAdmin = isGlobalAdmin,
                 isBusy = state.isConfigBusy,
                 isApRecoveryConnected = state.isApRecoveryConnected,
                 apUsesSystemDialog = state.apUsesSystemDialog,
@@ -98,7 +100,8 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 onDeleteWifi = { ssid -> vm.deleteWifiNetwork(selectedDevice, ssid) },
                 onUpdateDevice = { name, inverted -> vm.updateDeviceSettings(selectedDevice, name, inverted) },
                 onUpdateUi = { color, icon -> vm.updateDeviceUi(selectedDevice, color, icon) },
-                onCloudAction = { action -> vm.requestCloudAction(selectedDevice, action) }
+                onCloudAction = { action -> vm.requestCloudAction(selectedDevice, action) },
+                onRevokeDevice = { vm.revokeAndRemoveDevice(selectedDevice) }
             )
         }
 

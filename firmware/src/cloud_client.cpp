@@ -253,6 +253,18 @@ bool CloudClient::consumeRebootRequested() {
     return false;
 }
 
+bool CloudClient::consumeFactoryResetRequested(bool &outKeepWifi) {
+    if (factoryResetRequested_ &&
+        !ackPending_ &&
+        (impl_ == nullptr || impl_->restClient.taskCount() == 0) &&
+        (uint32_t)(millis() - factoryResetRequestedAtMs_) >= REBOOT_DELAY_MS) {
+        factoryResetRequested_ = false;
+        outKeepWifi = factoryResetKeepWifi_;
+        return true;
+    }
+    return false;
+}
+
 void CloudClient::startFirebase() {
     if (started_ || stopped_ || !hasCredentials() || caBundlePem_ == nullptr) {
         return;
@@ -626,6 +638,15 @@ void CloudClient::handleCommandJson(const String &payload) {
         publishCommandAck(cmdId, "rebooting");
         rebootRequested_ = true;
         rebootRequestedAtMs_ = millis();
+    } else if (action == CMD_ACTION_FACTORY_RESET_KEEP_WIFI || action == CMD_ACTION_FACTORY_RESET) {
+        bool keepWifi = (action == CMD_ACTION_FACTORY_RESET_KEEP_WIFI);
+        Serial.printf("[cloud] Scheduled remote factory reset (%s) command id=%s\n",
+                      keepWifi ? "keep WiFi" : "everything",
+                      cmdId.c_str());
+        publishCommandAck(cmdId, "factory_resetting");
+        factoryResetRequested_ = true;
+        factoryResetKeepWifi_ = keepWifi;
+        factoryResetRequestedAtMs_ = millis();
     }
 }
 

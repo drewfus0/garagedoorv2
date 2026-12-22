@@ -20,6 +20,12 @@ CommandAction command_guard_parse_action(const char *action_str) {
     if (strcmp(action_str, "lan_recheck") == 0) {
         return CMD_ACTION_LAN_RECHECK;
     }
+    if (strcmp(action_str, "factory_reset_keep_wifi") == 0) {
+        return CMD_ACTION_FACTORY_RESET_KEEP_WIFI;
+    }
+    if (strcmp(action_str, "factory_reset") == 0) {
+        return CMD_ACTION_FACTORY_RESET;
+    }
     return CMD_ACTION_NONE;
 }
 

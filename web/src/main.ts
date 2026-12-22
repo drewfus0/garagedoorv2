@@ -4,12 +4,12 @@ import type { User } from "firebase/auth";
 import type { Unsubscribe } from "firebase/database";
 import { formatAuthError, loginWithEmail, loginWithGoogle, logout, subscribeAuth } from "./auth";
 import {
+  revokeAndRemoveDevice,
   sendDeviceCommand,
   newPingId,
   sendDevicePing,
   subscribeDevicesForAccess,
   updateDeviceUi,
-  type DeviceAction,
   type DeviceRecord,
 } from "./devices";
 import {
@@ -39,6 +39,7 @@ import {
   renderDevices,
   renderDeviceSettings,
   renderUsersView,
+  type ResetLevel,
 } from "./ui";
 import {
   applyDeviceGrants,
@@ -229,6 +230,24 @@ let addUserControls = new Map<string, HTMLSelectElement>();
 
 const cooldownUntilByDevice = new Map<string, number>();
 let statusTimer: number | undefined;
+
+const REVOKE_DELAY_SEC = 10;
+let pendingRevokeState: {
+  deviceId: string;
+  deviceName: string;
+  commandId: string;
+  remainingSec: number;
+  acked: boolean;
+  timerId: number;
+} | null = null;
+
+function cancelPendingRevoke(): void {
+  if (pendingRevokeState) {
+    window.clearInterval(pendingRevokeState.timerId);
+    pendingRevokeState = null;
+    if (selectedSettingsDeviceId) rerenderDeviceSettings();
+  }
+}
 
 type ViewName = "loading" | "auth" | "not-allowlisted" | "dashboard" | "device-settings" | "android-app" | "account";
 
@@ -546,6 +565,7 @@ function detachAllUserDataListeners(): void {
   detachDevicesListener();
   detachAppConfigListener();
   detachManagementListeners();
+  cancelPendingRevoke();
   selectedSettingsDeviceId = null;
   btnRequestDoorAccess.hidden = true;
   currentAccess = null;
@@ -590,19 +610,117 @@ function rerenderDeviceSettings(): void {
     applyRoute(activeTab, null, "replace");
     return;
   }
-  renderDeviceSettings(settingsContent, settingsDeviceTitle, device, latestFirmwareByBoard, {
-    onUpdateUi: async (deviceId, color, icon) => {
-      try {
-        await updateDeviceUi(deviceId, { color, icon });
-        showStatus("Door appearance saved.");
-      } catch (err) {
-        showStatus(`Failed to save appearance: ${err instanceof Error ? err.message : String(err)}`);
-      }
+  const revokeView =
+    pendingRevokeState && pendingRevokeState.deviceId === device.id
+      ? {
+          deviceId: pendingRevokeState.deviceId,
+          remainingSec: pendingRevokeState.remainingSec,
+          acked: pendingRevokeState.acked,
+        }
+      : null;
+  renderDeviceSettings(
+    settingsContent,
+    settingsDeviceTitle,
+    device,
+    latestFirmwareByBoard,
+    {
+      onUpdateUi: async (deviceId, color, icon) => {
+        try {
+          await updateDeviceUi(deviceId, { color, icon });
+          showStatus("Door appearance saved.");
+        } catch (err) {
+          showStatus(`Failed to save appearance: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+      onConfirmedAction: (deviceId, deviceName, action) => {
+        void handleConfirmedAction(deviceId, deviceName, action);
+      },
+      onResetDevice: (deviceId, deviceName, level) => {
+        void handleResetOrRevoke(deviceId, deviceName, level);
+      },
+      onRevokeNow: (deviceId, deviceName) => {
+        cancelPendingRevoke();
+        void promptConfirmRevoke(deviceId, deviceName);
+      },
+      onCancelPendingRevoke: () => {
+        cancelPendingRevoke();
+        showStatus("Cloud revoke cancelled.");
+      },
     },
-    onConfirmedAction: (deviceId, deviceName, action) => {
-      void handleConfirmedAction(deviceId, deviceName, action);
-    },
+    Boolean(currentAccess?.isAdmin),
+    revokeView
+  );
+}
+
+async function promptConfirmRevoke(deviceId: string, deviceName: string): Promise<void> {
+  if (!currentAccess?.isAdmin) return;
+  const confirmed = await openConfirmDialog(confirmDialog, confirmTitle, confirmMessage, confirmSubmitBtn, {
+    title: `Revoke & remove ${deviceName}?`,
+    message:
+      "This immediately revokes the device's Firebase credentials, deletes its RTDB node, and removes it from all users' dashboards.",
+    confirmLabel: "Revoke & Remove",
   });
+  if (!confirmed) return;
+  try {
+    await revokeAndRemoveDevice(deviceId, latestUsers);
+    showStatus(`Revoked and removed ${deviceName}.`, 5000);
+    if (selectedSettingsDeviceId === deviceId) {
+      applyRoute("dashboard", null, "replace");
+    }
+  } catch (err) {
+    showStatus(`Revoke failed: ${err instanceof Error ? err.message : String(err)}`, 8000);
+  }
+}
+
+async function handleResetOrRevoke(deviceId: string, deviceName: string, level: ResetLevel): Promise<void> {
+  if (!currentUser || !currentAccess?.isAdmin) return;
+  if (level === "revoke_now") {
+    await promptConfirmRevoke(deviceId, deviceName);
+    return;
+  }
+
+  const keepWifi = level === "device";
+  const confirmed = await openConfirmDialog(confirmDialog, confirmTitle, confirmMessage, confirmSubmitBtn, {
+    title: keepWifi ? `Reset ${deviceName} (keep WiFi)?` : `Reset ${deviceName} + WiFi?`,
+    message: keepWifi
+      ? "The controller will wipe its adoption, Firebase login, and LAN keys while keeping saved WiFi networks, then reboot."
+      : "The controller will wipe its adoption, Firebase login, LAN keys, and all saved WiFi networks, then reboot into setup AP mode.",
+    confirmLabel: keepWifi ? "Reset Device" : "Reset Device + WiFi",
+  });
+  if (!confirmed) return;
+
+  try {
+    const action = keepWifi ? "factory_reset_keep_wifi" : "factory_reset";
+    const commandId = await sendDeviceCommand(deviceId, action, currentUser.uid);
+    if (level !== "device_wifi_revoke") {
+      showStatus(`Reset command sent to ${deviceName}.`, 5000);
+      return;
+    }
+
+    cancelPendingRevoke();
+    showStatus(`Reset sent to ${deviceName}. Waiting ${REVOKE_DELAY_SEC}s before revoke…`, 4000);
+    const timerId = window.setInterval(() => {
+      if (!pendingRevokeState || pendingRevokeState.deviceId !== deviceId) return;
+      pendingRevokeState.remainingSec -= 1;
+      if (pendingRevokeState.remainingSec <= 0) {
+        cancelPendingRevoke();
+        void promptConfirmRevoke(deviceId, deviceName);
+      } else if (selectedSettingsDeviceId === deviceId) {
+        rerenderDeviceSettings();
+      }
+    }, 1000);
+    pendingRevokeState = {
+      deviceId,
+      deviceName,
+      commandId,
+      remainingSec: REVOKE_DELAY_SEC,
+      acked: false,
+      timerId,
+    };
+    if (selectedSettingsDeviceId === deviceId) rerenderDeviceSettings();
+  } catch (err) {
+    showStatus(`Reset command failed: ${err instanceof Error ? err.message : String(err)}`, 8000);
+  }
 }
 
 /** Looks up the published firmware for boards of devices this user can update; re-renders on change. */
@@ -783,11 +901,11 @@ async function recheckLanAfterAccessChange(
 async function handleConfirmedAction(
   deviceId: string,
   deviceName: string,
-  action: Exclude<DeviceAction, "toggle">
+  action: "ota_update" | "reboot" | "lan_recheck"
 ): Promise<void> {
   if (!currentUser) return;
 
-  const dialogs: Record<Exclude<DeviceAction, "toggle">, { title: string; message: string; confirmLabel: string; sent: string }> = {
+  const dialogs: Record<"ota_update" | "reboot" | "lan_recheck", { title: string; message: string; confirmLabel: string; sent: string }> = {
     ota_update: {
       title: `Check OTA update for ${deviceName}?`,
       message:
@@ -826,6 +944,7 @@ function enterNotAllowlistedState(user: User): void {
   detachDevicesListener();
   detachAppConfigListener();
   detachManagementListeners();
+  cancelPendingRevoke();
   selectedSettingsDeviceId = null;
   btnRequestDoorAccess.hidden = true;
   activeTab = "dashboard";
@@ -888,6 +1007,17 @@ function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
       }
       showView(selectedSettingsDeviceId ? "device-settings" : activeTab);
       rerenderDevices();
+      if (pendingRevokeState) {
+        const target = devices.find((d) => d.id === pendingRevokeState!.deviceId);
+        if (
+          target?.commandAck?.id === pendingRevokeState.commandId &&
+          target.commandAck.status === "factory_resetting"
+        ) {
+          const { deviceId, deviceName } = pendingRevokeState;
+          cancelPendingRevoke();
+          void promptConfirmRevoke(deviceId, deviceName);
+        }
+      }
       if (selectedSettingsDeviceId) rerenderDeviceSettings();
       renderAccountProfile();
       pingDueDevices();

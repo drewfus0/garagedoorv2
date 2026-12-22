@@ -1,4 +1,4 @@
-import type { DeviceAction, DeviceRecord } from "./devices";
+import type { DeviceRecord } from "./devices";
 import {
   createDoorIconSvg,
   createSettingsIconSvg,
@@ -37,9 +37,20 @@ export interface DeviceCardActions {
   onOpenSettings: (deviceId: string) => void;
 }
 
+export type ResetLevel = "device" | "device_wifi" | "device_wifi_revoke" | "revoke_now";
+
+export interface PendingRevokeView {
+  deviceId: string;
+  remainingSec: number;
+  acked: boolean;
+}
+
 export interface DeviceSettingsActions {
   onUpdateUi: (deviceId: string, color: DoorColor, icon: DoorIcon) => Promise<void>;
-  onConfirmedAction: (deviceId: string, deviceName: string, action: Exclude<DeviceAction, "toggle">) => void;
+  onConfirmedAction: (deviceId: string, deviceName: string, action: "ota_update" | "reboot" | "lan_recheck") => void;
+  onResetDevice: (deviceId: string, deviceName: string, level: ResetLevel) => void;
+  onRevokeNow: (deviceId: string, deviceName: string) => void;
+  onCancelPendingRevoke: () => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -342,7 +353,9 @@ export function renderDeviceSettings(
   titleEl: HTMLElement,
   device: DeviceRecord,
   latestFirmware: ReadonlyMap<string, string | null>,
-  actions: DeviceSettingsActions
+  actions: DeviceSettingsActions,
+  isGlobalAdmin = false,
+  pendingRevoke: PendingRevokeView | null = null
 ): void {
   const name = device.meta?.name || `Garage ${device.id}`;
   titleEl.textContent = `${name} Settings`;
@@ -479,6 +492,84 @@ export function renderDeviceSettings(
     )
   );
   container.append(lanCard);
+
+  // 5. Reset / Revoke Device (Global Admin only)
+  if (isGlobalAdmin) {
+    const dangerCard = el("article", "card");
+    dangerCard.append(el("h3", "subsection-title", "Reset / Revoke Device"));
+
+    if (pendingRevoke && pendingRevoke.deviceId === device.id) {
+      const box = el("div", "request-status-box");
+      box.append(
+        el(
+          "p",
+          "request-status-title",
+          pendingRevoke.acked ? "Device acknowledged factory reset" : "Waiting for device to receive reset…"
+        ),
+        el(
+          "p",
+          "muted",
+          pendingRevoke.acked
+            ? "Ready to revoke and remove this device from Firebase."
+            : `Revoke confirmation will open in ${pendingRevoke.remainingSec}s (or click Revoke Now).`
+        )
+      );
+      const row = el("div", "row");
+      const revokeNowBtn = el("button", "btn btn-danger btn-sm", "Revoke Now");
+      revokeNowBtn.type = "button";
+      revokeNowBtn.addEventListener("click", () => actions.onRevokeNow(device.id, name));
+      const cancelBtn = el("button", "btn btn-secondary btn-sm", "Cancel Revoke");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", () => actions.onCancelPendingRevoke());
+      row.append(revokeNowBtn, cancelBtn);
+      box.append(row);
+      dangerCard.append(box);
+    } else {
+      const descriptions: Record<ResetLevel, string> = {
+        device: "Wipes adoption, Firebase login, and LAN keys on the controller while keeping saved WiFi networks.",
+        device_wifi: "Wipes everything on the controller including saved WiFi; it restarts into setup AP mode.",
+        device_wifi_revoke:
+          "Sends a full device + WiFi reset, waits briefly for the controller to receive it, then asks to confirm revoking and removing it from Firebase.",
+        revoke_now:
+          "Immediately revokes Firebase access and removes this door without waiting for the controller (use for offline or retired hardware).",
+      };
+
+      const field = el("div", "field");
+      const label = document.createElement("label");
+      label.htmlFor = "reset-level-select";
+      label.textContent = "Reset level";
+      const select = document.createElement("select");
+      select.id = "reset-level-select";
+      select.className = "level-select";
+      const options: Array<[ResetLevel, string]> = [
+        ["device", "Reset device (keep WiFi)"],
+        ["device_wifi", "Reset device + WiFi"],
+        ["device_wifi_revoke", "Reset device + WiFi + Revoke from cloud"],
+        ["revoke_now", "Revoke from cloud now (no wait)"],
+      ];
+      for (const [val, text] of options) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = text;
+        select.append(opt);
+      }
+      field.append(label, select);
+
+      const desc = el("p", "muted", descriptions.device);
+      select.addEventListener("change", () => {
+        desc.textContent = descriptions[select.value as ResetLevel];
+      });
+
+      const runBtn = el("button", "btn btn-danger btn-sm", "Continue");
+      runBtn.type = "button";
+      runBtn.addEventListener("click", () => {
+        actions.onResetDevice(device.id, name, select.value as ResetLevel);
+      });
+
+      dangerCard.append(field, desc, runBtn);
+    }
+    container.append(dangerCard);
+  }
 }
 
 export function renderDevices(
