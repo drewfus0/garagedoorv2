@@ -67,15 +67,6 @@
         ]
       },
       {
-        "source": "/apk/latest.json",
-        "headers": [
-          {
-            "key": "Cache-Control",
-            "value": "no-cache, no-store, must-revalidate"
-          }
-        ]
-      },
-      {
         "source": "/ota/**/*.bin",
         "headers": [
           {
@@ -87,7 +78,7 @@
     ],
     "rewrites": [
       {
-        "source": "!/@(ota|apk)/**",
+        "source": "!/ota/**",
         "destination": "/index.html"
       }
     ]

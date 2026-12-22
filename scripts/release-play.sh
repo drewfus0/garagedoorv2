@@ -90,10 +90,11 @@ else
   echo "==> Testing, linting, and publishing v${VERSION_NAME} (${VERSION_CODE}) to Play track '${TRACK}'..."
   (cd "$ANDROID_DIR" && ./gradlew :app:testReleaseUnitTest :app:lintRelease :app:publishPlayBundle "-PplayTrack=${TRACK}" --no-daemon)
   if [[ "$UPDATE_RTDB" == "true" ]]; then
-    echo "==> Updating /appConfig/android/versionName to '${VERSION_NAME}' in Firebase project '${PROJECT_ID}'..."
-    if ! npx -y "$FIREBASE_TOOLS" database:set /appConfig/android/versionName \
-      --data "\"${VERSION_NAME}\"" --project "$PROJECT_ID" --force --non-interactive; then
-      echo "WARNING: Play publish succeeded, but updating /appConfig/android/versionName failed." >&2
+    echo "==> Updating /appConfig/android (versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}) in '${PROJECT_ID}'..."
+    if ! npx -y "$FIREBASE_TOOLS" database:update /appConfig/android \
+      --data "{\"versionName\":\"${VERSION_NAME}\",\"versionCode\":${VERSION_CODE}}" \
+      --project "$PROJECT_ID" --force --non-interactive; then
+      echo "WARNING: Play publish succeeded, but updating /appConfig/android failed." >&2
     fi
   fi
   if [[ -n "$BUMP" ]]; then

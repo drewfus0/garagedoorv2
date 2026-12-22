@@ -1216,6 +1216,7 @@ describe("Gated Android app config (/appConfig/android)", () => {
   const VALID_CONFIG = {
     playStoreUrl: "https://play.google.com/apps/testing/com.garagedoor.v2",
     versionName: "2.1.0",
+    versionCode: 18,
     notes: "Closed testing track for approved users.",
   };
 

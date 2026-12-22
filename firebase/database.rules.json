@@ -7,28 +7,7 @@
       ".read": false,
       ".write": false,
 
-      "appConfig": {
-      ".read": false,
-      ".write": false,
-      "android": {
-        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).hasChildren(['role']))",
-        ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
-        "playStoreUrl": {
-          ".validate": "newData.isString() && newData.val().length <= 512 && newData.val().matches(/^https:\\/\\/play\\.google\\.com\\/.+/)"
-        },
-        "versionName": {
-          ".validate": "newData.isString() && newData.val().length <= 32"
-        },
-        "notes": {
-          ".validate": "newData.isString() && newData.val().length <= 500"
-        },
-        "$other": {
-          ".validate": false
-        }
-      }
-    },
-
-    "devices": {
+      "devices": {
         ".read": false,
         ".write": false,
         "$deviceUid": {
@@ -69,28 +48,7 @@
             ".validate": "newData.isString() && newData.val().length <= 128"
           },
 
-          "appConfig": {
-      ".read": false,
-      ".write": false,
-      "android": {
-        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).hasChildren(['role']))",
-        ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
-        "playStoreUrl": {
-          ".validate": "newData.isString() && newData.val().length <= 512 && newData.val().matches(/^https:\\/\\/play\\.google\\.com\\/.+/)"
-        },
-        "versionName": {
-          ".validate": "newData.isString() && newData.val().length <= 32"
-        },
-        "notes": {
-          ".validate": "newData.isString() && newData.val().length <= 500"
-        },
-        "$other": {
-          ".validate": false
-        }
-      }
-    },
-
-    "devices": {
+          "devices": {
             "$deviceId": {
               ".read": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
               ".write": "auth != null && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users' && root.child('accessControl/users').child($uid).val() !== true && root.child('accessControl/users').child($uid).child('role').val() !== 'admin' && (newData.val() === 'manage_users' || !newData.parent().parent().parent().parent().child('managers').child($uid).child($deviceId).exists())))",
@@ -197,6 +155,9 @@
         },
         "versionName": {
           ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "versionCode": {
+          ".validate": "newData.isNumber() && newData.val() >= 1"
         },
         "notes": {
           ".validate": "newData.isString() && newData.val().length <= 500"

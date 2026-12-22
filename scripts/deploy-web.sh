@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds the Web PWA, preserves live/staged /ota/ firmware artifacts and the /apk/latest.json Android
-# update manifest so fresh-clone deploys never wipe them on Firebase Hosting, and deploys Hosting.
+# Builds the Web PWA, preserves live/staged /ota/ firmware artifacts so fresh-clone deploys never
+# wipe them on Firebase Hosting, and deploys Hosting.
 # OTA artifacts live per board under ota/<OTA_BOARD>/ (OTA_BOARD from firmware/include/version.h).
 #
 # Usage:
@@ -15,8 +15,6 @@ HOSTING_PUBLIC="${FIREBASE_DIR}/public"
 BOARD="$(grep -E '^#define[[:space:]]+OTA_BOARD' "${ROOT_DIR}/firmware/include/version.h" | sed -E 's/.*"([^"]+)".*/\1/')"
 [[ "$BOARD" =~ ^[a-z0-9_]+$ ]] || { echo "ERROR: could not read OTA_BOARD from firmware/include/version.h" >&2; exit 1; }
 OTA_STAGE="${WEB_DIR}/public/ota/${BOARD}"
-# shellcheck source=lib/apk-manifest.sh
-source "${ROOT_DIR}/scripts/lib/apk-manifest.sh"
 
 DEPLOY=true
 ALLOW_MISSING_OTA=false
@@ -100,9 +98,6 @@ if [[ ! -f "${OTA_STAGE}/version.json" ]]; then
     fi
   fi
 fi
-
-# --- /apk/latest.json (Android update manifest, see scripts/lib/apk-manifest.sh) -----------------
-preserve_apk_manifest "$ROOT_DIR" "$PROJECT_ID"
 
 echo "==> Building Web PWA..."
 (cd "$WEB_DIR" && npm run build)
