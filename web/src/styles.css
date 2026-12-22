@@ -613,10 +613,27 @@ button:focus-visible {
   color: var(--open-text);
 }
 
-.door-unknown {
+.door-unknown,
+.door-offline {
   background-color: var(--bg);
   color: var(--muted);
   border: 1px solid var(--border);
+}
+
+.device-card-offline {
+  border-inline-start-color: var(--border);
+}
+
+.device-card-offline .door-icon-badge {
+  background-color: var(--bg);
+  color: var(--muted);
+}
+
+.device-card-offline .btn-primary:disabled {
+  background-color: var(--bg);
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 0.85;
 }
 
 /* "Toggled by ..." status, shown for 3 s after each successful toggle. It shares a grid cell with the

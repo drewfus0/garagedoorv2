@@ -274,6 +274,9 @@ function patchDeviceCard(
     checking: false,
     source: "heartbeat" as const,
   };
+  const isOffline = !presence.online;
+  handle.card.classList.toggle("device-card-offline", isOffline);
+
   const cloudCls = `status-pill ${presence.online ? "status-pill-active" : "status-pill-inactive"}`;
   const cloudText = (presence.online ? "Cloud Online" : "Cloud Offline") + (presence.checking ? " …" : "");
   const cloudTitle = presence.checking
@@ -290,14 +293,16 @@ function patchDeviceCard(
   setText(handle.lastSeenEl, `Seen ${updated.label}`, exactTime(device.state?.updatedAtSec));
 
   const door = doorBadgeInfo(device.state?.door);
-  if (handle.doorBannerEl.className !== door.cls) {
-    handle.doorBannerEl.className = door.cls;
+  const bannerCls = isOffline ? "door-banner door-offline" : door.cls;
+  const bannerCue = isOffline ? "Offline (last known)" : door.cue;
+  if (handle.doorBannerEl.className !== bannerCls) {
+    handle.doorBannerEl.className = bannerCls;
   }
   if (handle.doorTextEl.textContent !== door.text) {
     handle.doorTextEl.textContent = door.text;
   }
-  if (handle.doorCueEl.textContent !== door.cue) {
-    handle.doorCueEl.textContent = door.cue;
+  if (handle.doorCueEl.textContent !== bannerCue) {
+    handle.doorCueEl.textContent = bannerCue;
   }
 
   const showOtaReboot = canOtaRebootLevel(device.accessLevel);
@@ -320,8 +325,12 @@ function patchDeviceCard(
   if (showToggle) {
     const cooldownUntil = cooldownUntilByDevice.get(device.id) || 0;
     const coolingDown = cooldownUntil > nowMs;
-    handle.toggleBtn.disabled = coolingDown;
-    const nextLabel = coolingDown ? "Cooling down…" : "Toggle Garage Door";
+    handle.toggleBtn.disabled = coolingDown || isOffline;
+    const nextLabel = isOffline
+      ? "Device Offline"
+      : coolingDown
+        ? "Cooling down…"
+        : "Toggle Garage Door";
     if (handle.toggleBtn.textContent !== nextLabel) {
       handle.toggleBtn.textContent = nextLabel;
     }

@@ -200,8 +200,14 @@ private fun DeviceCard(
     onOpenConfig: () -> Unit
 ) {
     val canToggle = offlineLanMode || device.accessLevel.canToggle
-    val accent = device.ui.color.accentColor()
-    val iconContainer = device.ui.color.containerColor()
+    val cloudOnline = !offlineLanMode && device.inCloud && (presence?.online ?: device.isOnline(nowSec))
+    val cloudChecking = !offlineLanMode && device.inCloud && presence?.checking == true
+    val localOnline = device.canUseLan
+    val isOffline = !cloudOnline && !localOnline
+
+    val accent = if (isOffline) MaterialTheme.colorScheme.outlineVariant else device.ui.color.accentColor()
+    val iconContainer = if (isOffline) MaterialTheme.colorScheme.surfaceVariant else device.ui.color.containerColor()
+    val iconTint = if (isOffline) MaterialTheme.colorScheme.onSurfaceVariant else accent
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -242,7 +248,7 @@ private fun DeviceCard(
                             Icon(
                                 painter = painterResource(device.ui.icon.drawableRes()),
                                 contentDescription = null,
-                                tint = accent,
+                                tint = iconTint,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -283,15 +289,28 @@ private fun DeviceCard(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Unified Door State banner
-                val (bannerBg, bannerFg, doorLabel) = when (device.doorState) {
-                    DoorState.CLOSED -> Triple(StatusPalette.closedBg(), StatusPalette.closedFg(), "CLOSED • Secured")
-                    DoorState.OPEN -> Triple(StatusPalette.openBg(), StatusPalette.openFg(), "OPEN • Door Open")
-                    DoorState.UNKNOWN -> Triple(
+                // Unified Door State banner (greyed out when offline so stale readings aren't mistaken for live)
+                val (bannerBg, bannerFg, doorLabel) = if (isOffline) {
+                    val stateWord = when (device.doorState) {
+                        DoorState.CLOSED -> "CLOSED"
+                        DoorState.OPEN -> "OPEN"
+                        DoorState.UNKNOWN -> "UNKNOWN"
+                    }
+                    Triple(
                         MaterialTheme.colorScheme.surfaceVariant,
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        "UNKNOWN"
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        "$stateWord • Offline"
                     )
+                } else {
+                    when (device.doorState) {
+                        DoorState.CLOSED -> Triple(StatusPalette.closedBg(), StatusPalette.closedFg(), "CLOSED • Secured")
+                        DoorState.OPEN -> Triple(StatusPalette.openBg(), StatusPalette.openFg(), "OPEN • Door Open")
+                        DoorState.UNKNOWN -> Triple(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            "UNKNOWN"
+                        )
+                    }
                 }
 
                 Surface(
@@ -310,10 +329,6 @@ private fun DeviceCard(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Separate Cloud and Local status pills (colored when active, dull grey when inactive) + Last seen
-                val cloudOnline = !offlineLanMode && device.inCloud && (presence?.online ?: device.isOnline(nowSec))
-                val cloudChecking = !offlineLanMode && device.inCloud && presence?.checking == true
-                val localOnline = device.canUseLan
-
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -358,12 +373,18 @@ private fun DeviceCard(
                     Spacer(modifier = Modifier.height(14.dp))
                     Button(
                         onClick = onToggle,
-                        enabled = !coolingDown && (device.canUseLan || allowCloudActions),
+                        enabled = !isOffline && !coolingDown && (device.canUseLan || allowCloudActions),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
                     ) {
-                        Text(if (coolingDown) "Cooling down…" else "Toggle Garage Door")
+                        Text(
+                            when {
+                                isOffline -> "Device Offline"
+                                coolingDown -> "Cooling down…"
+                                else -> "Toggle Garage Door"
+                            }
+                        )
                     }
                 }
             }
