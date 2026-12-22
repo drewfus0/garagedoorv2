@@ -1,0 +1,112 @@
+name: Release Android to Google Play
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump before building
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - code-only
+          - none
+      track:
+        description: Google Play track
+        type: choice
+        default: internal
+        options:
+          - internal
+          - alpha
+          - beta
+          - production
+      dry_run:
+        description: Build & verify only (skip Google Play upload and git push)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-play:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Restore Firebase config and signing secrets
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PLAY_SERVICE_ACCOUNT_JSON_CONTENT: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_GOOGLE_SERVICES_JSON" || { echo "Missing secret ANDROID_GOOGLE_SERVICES_JSON" >&2; exit 1; }
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "Missing secret ANDROID_KEYSTORE_BASE64" >&2; exit 1; }
+          printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          if [[ "${{ inputs.dry_run }}" != "true" ]]; then
+            test -n "$PLAY_SERVICE_ACCOUNT_JSON_CONTENT" || { echo "Missing secret PLAY_SERVICE_ACCOUNT_JSON" >&2; exit 1; }
+            printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON_CONTENT" > "${RUNNER_TEMP}/play-publisher.json"
+          fi
+
+      - name: Bump Android version
+        if: inputs.bump != 'none'
+        run: |
+          set -euo pipefail
+          ARG="${{ inputs.bump }}"
+          if [[ "$ARG" == "code-only" ]]; then ARG="--code-only"; fi
+          bash ./scripts/bump-android-version.sh "$ARG"
+
+      - name: Read version metadata
+        id: version
+        run: |
+          NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests, lint, and build/publish Play AAB
+        working-directory: android
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ runner.temp }}/play-publisher.json
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            ./gradlew :app:testReleaseUnitTest :app:lintRelease :app:bundlePlay --no-daemon
+          else
+            ./gradlew :app:testReleaseUnitTest :app:lintRelease :app:publishPlayBundle "-PplayTrack=${{ inputs.track }}" --no-daemon
+          fi
+
+      - name: Upload Play AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rainbowgarage-play-v${{ steps.version.outputs.name }}-code${{ steps.version.outputs.code }}
+          path: android/app/build/outputs/bundle/play/app-play.aab
+          retention-days: 14
+
+      - name: Commit and push version bump
+        if: inputs.bump != 'none' && !inputs.dry_run
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(android): release v${{ steps.version.outputs.name }} (code ${{ steps.version.outputs.code }}) to Play ${{ inputs.track }}" -- android/app/build.gradle.kts
+          git push origin HEAD:main

@@ -3,6 +3,7 @@ firmware/include/secrets.h
 android/app/google-services.json
 android/local.properties
 android/signing.properties
+android/play-publisher.json
 *-adminsdk-*.json
 *.jks
 *.keystore

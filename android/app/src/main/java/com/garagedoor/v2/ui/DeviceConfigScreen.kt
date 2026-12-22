@@ -1,5 +1,6 @@
 package com.garagedoor.v2.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -89,6 +90,7 @@ fun DeviceConfigScreen(
     onCloudAction: (DeviceAction) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    BackHandler(onBack = onBack)
     val canConfigure = (device.lanEndpoint != null || isApRecoveryConnected) && device.lanCredential != null
     val canEditAppearance = !offlineLanMode && allowCloudActions && device.accessLevel.canOtaReboot
     val canOtaReboot = offlineLanMode || device.accessLevel.canOtaReboot

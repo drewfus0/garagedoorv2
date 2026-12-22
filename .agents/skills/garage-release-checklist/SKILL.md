@@ -99,7 +99,17 @@ Rules changes affect every client and device immediately. Check that the web and
 
 Android Auto only lists the app when Google Play installed it, so phones used in the car get updates from the Play Console **Internal testing** track, not GitHub.
 
-1. Pull `main`, then bump: `./scripts/bump-android-version.sh` (Play rejects a reused `versionCode`). Commit and push the bump. Skip this if `release-android.sh --bump` already bumped it for the same release.
+**Automated local release** (requires service account JSON at `~/.garagedoor/play-publisher.json` or `PLAY_SERVICE_ACCOUNT_JSON`):
+```bash
+./scripts/release-play.sh --bump               # bumps version, tests, lints, uploads to 'internal', commits & pushes
+./scripts/release-play.sh --bump --dry-run     # builds & verifies AAB locally without uploading
+```
+
+**Automated GitHub Actions release (manual trigger):**
+Run **Actions → Release Android to Google Play → Run workflow** (requires repository secrets `ANDROID_GOOGLE_SERVICES_JSON`, `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, and `PLAY_SERVICE_ACCOUNT_JSON`).
+
+**Manual upload fallback:**
+1. Pull `main`, then bump: `./scripts/bump-android-version.sh` (Play rejects a reused `versionCode`). Commit and push the bump.
 2. Verify and build:
    ```bash
    cd android

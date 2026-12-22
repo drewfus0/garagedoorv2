@@ -2,6 +2,7 @@ package com.garagedoor.v2
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -162,6 +163,9 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
         else -> {
             val showBottomNav = !state.offlineLanMode && state.user != null
             val pendingCount = state.accessRequests.size
+            BackHandler(enabled = showBottomNav && state.activeTab != MainTab.DOORS) {
+                vm.selectTab(MainTab.DOORS)
+            }
             Scaffold(
                 bottomBar = {
                     if (showBottomNav) {

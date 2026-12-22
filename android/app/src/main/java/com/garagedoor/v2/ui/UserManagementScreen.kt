@@ -1,5 +1,6 @@
 package com.garagedoor.v2.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -70,6 +71,7 @@ fun UserManagementScreen(
     onRemoveUser: (String) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    BackHandler(onBack = onBack)
     var approvingRequest by remember { mutableStateOf<AccessRequestRecord?>(null) }
     var denyingRequest by remember { mutableStateOf<AccessRequestRecord?>(null) }
     var removingUser by remember { mutableStateOf<UserAccessRecord?>(null) }

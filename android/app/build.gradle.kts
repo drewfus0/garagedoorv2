@@ -5,6 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.gms.google-services")
+    id("com.github.triplet.play")
 }
 
 // Release signing config, first match wins:
@@ -80,6 +81,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -125,6 +129,26 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+// Google Play Developer API upload (Gradle Play Publisher).
+// Service account JSON lookup order:
+//   1. PLAY_SERVICE_ACCOUNT_JSON env var (file path)
+//   2. android/play-publisher.json (gitignored, per checkout)
+//   3. ~/.garagedoor/play-publisher.json (shared across release machines)
+val playCredsFile: File? = listOfNotNull(
+    System.getenv("PLAY_SERVICE_ACCOUNT_JSON")?.takeIf { it.isNotBlank() }?.let(::File),
+    rootProject.file("play-publisher.json"),
+    File(System.getProperty("user.home"), ".garagedoor/play-publisher.json"),
+).firstOrNull { it.isFile }
+
+play {
+    if (playCredsFile != null) {
+        serviceAccountCredentials.set(playCredsFile)
+    }
+    track.set(providers.gradleProperty("playTrack").orElse("internal"))
+    releaseStatus.set(com.github.triplet.gradle.androidpublisher.ReleaseStatus.COMPLETED)
+    defaultToAppBundles.set(true)
 }
 
 dependencies {
