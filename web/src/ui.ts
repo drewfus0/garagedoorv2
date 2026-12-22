@@ -1,4 +1,14 @@
 import type { DeviceAction, DeviceRecord } from "./devices";
+import {
+  createDoorIconSvg,
+  createSettingsIconSvg,
+  DOOR_COLORS,
+  DOOR_ICONS,
+  normalizeDoorColor,
+  normalizeDoorIcon,
+  type DoorColor,
+  type DoorIcon,
+} from "./doorTheme";
 import { isFreshToggle, lastToggleSummary, latestToggle, TOGGLE_STATUS_SHOW_MS } from "./toggleActivity";
 import type { Presence } from "./presence";
 import { availableFirmwareUpdate, DEFAULT_OTA_BOARD } from "./firmwareUpdates";
@@ -24,6 +34,11 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 
 export interface DeviceCardActions {
   onToggle: (deviceId: string) => Promise<void>;
+  onOpenSettings: (deviceId: string) => void;
+}
+
+export interface DeviceSettingsActions {
+  onUpdateUi: (deviceId: string, color: DoorColor, icon: DoorIcon) => Promise<void>;
   onConfirmedAction: (deviceId: string, deviceName: string, action: Exclude<DeviceAction, "toggle">) => void;
 }
 
@@ -88,29 +103,24 @@ function doorBadgeInfo(door?: string): { cls: string; text: string; cue: string 
 
 interface DeviceCardHandle {
   card: HTMLElement;
+  iconBadgeEl: HTMLElement;
+  currentIcon: DoorIcon;
   nameEl: HTMLElement;
-  presenceEl: HTMLElement;
-  doorBannerEl: HTMLElement;
-  doorTextEl: HTMLElement;
-  doorCueEl: HTMLElement;
   toggleStatusEl: HTMLElement;
   /** Toggle events already handled, so each "toggled by" status shows once. */
   shownToggleKeys: Set<string>;
   toggleStatusTimer: number | undefined;
-  lastSeenDd: HTMLElement;
-  lastToggleDd: HTMLElement;
-  firmwareDd: HTMLElement;
-  ipDd: HTMLElement;
-  rssiDd: HTMLElement;
-  ackDt: HTMLElement;
-  ackDd: HTMLElement;
+  settingsBtn: HTMLButtonElement;
+  settingsUpdateDot: HTMLElement;
+  doorBannerEl: HTMLElement;
+  doorTextEl: HTMLElement;
+  doorCueEl: HTMLElement;
+  cloudPillEl: HTMLElement;
+  cloudPillTextEl: HTMLElement;
+  lastSeenEl: HTMLElement;
+  lastToggleEl: HTMLElement;
   actionsWrap: HTMLElement;
   toggleBtn: HTMLButtonElement;
-  secondaryWrap: HTMLDetailsElement;
-  toolsSummary: HTMLElement;
-  otaBtn: HTMLButtonElement;
-  rebootBtn: HTMLButtonElement;
-  recheckBtn: HTMLButtonElement;
   deviceId: string;
   deviceName: string;
   actions: DeviceCardActions;
@@ -123,6 +133,11 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   card.dataset.deviceId = deviceId;
 
   const top = el("div", "device-top");
+  const heading = el("div", "device-heading");
+  const iconBadgeEl = el("div", "door-icon-badge");
+  const defaultIcon: DoorIcon = "garage";
+  iconBadgeEl.append(createDoorIconSvg(defaultIcon));
+
   const titleWrap = el("div", "device-title");
   const nameEl = el("h3", "device-name", "");
   // The "toggled by" status briefly takes the ID line's place, so it never needs space of its own.
@@ -131,84 +146,57 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
   toggleStatusEl.setAttribute("role", "status");
   subLine.append(el("div", "device-id", `ID: ${deviceId}`), toggleStatusEl);
   titleWrap.append(nameEl, subLine);
+  heading.append(iconBadgeEl, titleWrap);
 
-  const presenceEl = el("span", "presence-badge presence-offline", "Offline");
-  top.append(titleWrap, presenceEl);
+  const settingsBtn = el("button", "settings-icon-btn");
+  settingsBtn.type = "button";
+  settingsBtn.setAttribute("aria-label", `Settings for ${deviceId}`);
+  const settingsUpdateDot = el("span", "settings-update-dot");
+  settingsUpdateDot.hidden = true;
+  settingsBtn.append(createSettingsIconSvg(), settingsUpdateDot);
+  top.append(heading, settingsBtn);
 
   const doorBannerEl = el("div", "door-banner door-unknown");
   const doorTextEl = el("span", undefined, "UNKNOWN");
   const doorCueEl = el("span", undefined, "? No reading");
   doorBannerEl.append(doorTextEl, doorCueEl);
 
-  const dl = el("dl", "meta-list");
-  const lastSeenDd = el("dd", undefined, "—");
-  const lastToggleDd = el("dd", undefined, "—");
-  const firmwareDd = el("dd", undefined, "—");
-  const ipDd = el("dd", undefined, "—");
-  const rssiDd = el("dd", undefined, "—");
-  const ackDt = el("dt", undefined, "Last Ack");
-  const ackDd = el("dd", undefined, "");
-  ackDt.hidden = true;
-  ackDd.hidden = true;
-  dl.append(
-    el("dt", undefined, "Last seen"),
-    lastSeenDd,
-    el("dt", undefined, "Last toggled"),
-    lastToggleDd,
-    el("dt", undefined, "Firmware"),
-    firmwareDd,
-    el("dt", undefined, "Local IP"),
-    ipDd,
-    el("dt", undefined, "WiFi"),
-    rssiDd,
-    ackDt,
-    ackDd
-  );
+  const statusRow = el("div", "status-row");
+  const cloudPillEl = el("span", "status-pill status-pill-inactive");
+  const cloudDot = el("span", "status-pill-dot");
+  const cloudPillTextEl = el("span", undefined, "Cloud");
+  cloudPillEl.append(cloudDot, cloudPillTextEl);
+  const lastSeenEl = el("span", "status-last-seen", "Last seen —");
+  statusRow.append(cloudPillEl, lastSeenEl);
+
+  const lastToggleEl = el("p", "last-toggle-line", "Last toggled —");
 
   const actionsWrap = el("div", "device-actions");
   const toggleBtn = el("button", "btn btn-primary btn-full", "Toggle Garage Door");
   toggleBtn.type = "button";
+  actionsWrap.append(toggleBtn);
 
-  // Maintenance actions sit behind a disclosure so the toggle stays the one obvious button.
-  const secondaryWrap = el("details", "device-tools");
-  const toolsSummary = el("summary", undefined, "Device tools");
-  const toolsBody = el("div", "secondary-actions");
-  const otaBtn = el("button", "btn btn-secondary btn-sm", "Check OTA Update");
-  otaBtn.type = "button";
-  const rebootBtn = el("button", "btn btn-secondary btn-sm", "Reboot");
-  rebootBtn.type = "button";
-  const recheckBtn = el("button", "btn btn-secondary btn-sm", "Re-check LAN Keys");
-  recheckBtn.type = "button";
-
-  toolsBody.append(otaBtn, rebootBtn, recheckBtn);
-  secondaryWrap.append(toolsSummary, toolsBody);
-  actionsWrap.append(toggleBtn, secondaryWrap);
-  card.append(top, doorBannerEl, dl, actionsWrap);
+  card.append(top, doorBannerEl, statusRow, lastToggleEl, actionsWrap);
 
   const handle: DeviceCardHandle = {
     card,
+    iconBadgeEl,
+    currentIcon: defaultIcon,
     nameEl,
-    presenceEl,
-    doorBannerEl,
-    doorTextEl,
-    doorCueEl,
     toggleStatusEl,
     shownToggleKeys: new Set<string>(),
     toggleStatusTimer: undefined,
-    lastSeenDd,
-    lastToggleDd,
-    firmwareDd,
-    ipDd,
-    rssiDd,
-    ackDt,
-    ackDd,
+    settingsBtn,
+    settingsUpdateDot,
+    doorBannerEl,
+    doorTextEl,
+    doorCueEl,
+    cloudPillEl,
+    cloudPillTextEl,
+    lastSeenEl,
+    lastToggleEl,
     actionsWrap,
     toggleBtn,
-    secondaryWrap,
-    toolsSummary,
-    otaBtn,
-    rebootBtn,
-    recheckBtn,
     deviceId,
     deviceName: `Garage ${deviceId}`,
     actions,
@@ -219,14 +207,8 @@ function createDeviceCard(deviceId: string, actions: DeviceCardActions): DeviceC
     toggleBtn.textContent = "Sending…";
     void handle.actions.onToggle(handle.deviceId);
   });
-  otaBtn.addEventListener("click", () => {
-    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "ota_update");
-  });
-  rebootBtn.addEventListener("click", () => {
-    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "reboot");
-  });
-  recheckBtn.addEventListener("click", () => {
-    handle.actions.onConfirmedAction(handle.deviceId, handle.deviceName, "lan_recheck");
+  settingsBtn.addEventListener("click", () => {
+    handle.actions.onOpenSettings(handle.deviceId);
   });
 
   deviceCardHandles.set(card, handle);
@@ -268,8 +250,22 @@ function patchDeviceCard(
   handle.deviceName = name;
   handle.actions = actions;
 
+  const doorColor = normalizeDoorColor(device.ui?.color);
+  if (handle.card.dataset.doorColor !== doorColor) {
+    handle.card.dataset.doorColor = doorColor;
+  }
+  const doorIcon = normalizeDoorIcon(device.ui?.icon);
+  if (handle.currentIcon !== doorIcon) {
+    handle.currentIcon = doorIcon;
+    handle.iconBadgeEl.replaceChildren(createDoorIconSvg(doorIcon));
+  }
+
   if (handle.nameEl.textContent !== name) {
     handle.nameEl.textContent = name;
+  }
+  const settingsAria = `Settings for ${name}`;
+  if (handle.settingsBtn.getAttribute("aria-label") !== settingsAria) {
+    handle.settingsBtn.setAttribute("aria-label", settingsAria);
   }
 
   const updated = formatUpdated(device.state?.updatedAtSec);
@@ -278,22 +274,20 @@ function patchDeviceCard(
     checking: false,
     source: "heartbeat" as const,
   };
-  const presenceCls = `presence-badge ${presence.online ? "presence-online" : "presence-offline"}`;
-  const presenceText = (presence.online ? "Online" : "Offline") + (presence.checking ? " …" : "");
-  const presenceTitle = presence.checking
-    ? "Checking (ping sent)"
+  const cloudCls = `status-pill ${presence.online ? "status-pill-active" : "status-pill-inactive"}`;
+  const cloudText = (presence.online ? "Cloud Online" : "Cloud Offline") + (presence.checking ? " …" : "");
+  const cloudTitle = presence.checking
+    ? "Checking cloud connection (ping sent)"
     : presence.source === "ping"
       ? presence.online
         ? "Answered the latest ping"
         : "No answer to the latest ping"
       : "From the 5-minute heartbeat";
-  if (handle.presenceEl.title !== presenceTitle) handle.presenceEl.title = presenceTitle;
-  if (handle.presenceEl.className !== presenceCls) {
-    handle.presenceEl.className = presenceCls;
-  }
-  if (handle.presenceEl.textContent !== presenceText) {
-    handle.presenceEl.textContent = presenceText;
-  }
+  if (handle.cloudPillEl.title !== cloudTitle) handle.cloudPillEl.title = cloudTitle;
+  if (handle.cloudPillEl.className !== cloudCls) handle.cloudPillEl.className = cloudCls;
+  if (handle.cloudPillTextEl.textContent !== cloudText) handle.cloudPillTextEl.textContent = cloudText;
+
+  setText(handle.lastSeenEl, `Seen ${updated.label}`, exactTime(device.state?.updatedAtSec));
 
   const door = doorBadgeInfo(device.state?.door);
   if (handle.doorBannerEl.className !== door.cls) {
@@ -310,38 +304,19 @@ function patchDeviceCard(
   const fwUpdate = showOtaReboot
     ? availableFirmwareUpdate(device.meta?.firmwareVersion, latestFirmware.get(device.meta?.board ?? DEFAULT_OTA_BOARD))
     : null;
-  const fwBase = device.meta?.firmwareVersion ? `v${device.meta.firmwareVersion}` : "—";
-  const fw = fwUpdate ? `${fwBase} (v${fwUpdate} available)` : fwBase;
-  handle.firmwareDd.classList.toggle("fw-update-available", fwUpdate !== null);
-  const ip = device.meta?.ip || "—";
-  const ssid = device.state?.ssid?.trim();
-  const rssiPart = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : undefined;
-  const wifi = ssid && rssiPart ? `${ssid} (${rssiPart})` : (ssid ?? rssiPart ?? "—");
-  setText(handle.lastSeenDd, updated.label, exactTime(device.state?.updatedAtSec));
+  handle.settingsUpdateDot.hidden = fwUpdate === null;
+  handle.settingsBtn.title = fwUpdate ? `Settings (firmware v${fwUpdate} available)` : "Door settings";
+
   const lt = lastToggleSummary(device, toggleCtx.myUid, toggleCtx.userNames);
-  const ltText = lt ? `${formatAgo(lt.atSec)}${lt.by ? ` by ${lt.by}` : ""} via ${lt.via}` : "—";
-  setText(handle.lastToggleDd, ltText, exactTime(lt?.atSec));
-  if (handle.firmwareDd.textContent !== fw) handle.firmwareDd.textContent = fw;
-  if (handle.ipDd.textContent !== ip) handle.ipDd.textContent = ip;
-  if (handle.rssiDd.textContent !== wifi) handle.rssiDd.textContent = wifi;
+  const ltText = lt ? `Last toggled ${formatAgo(lt.atSec)}${lt.by ? ` by ${lt.by}` : ""} via ${lt.via}` : "";
+  handle.lastToggleEl.hidden = !lt;
+  setText(handle.lastToggleEl, ltText, exactTime(lt?.atSec));
 
   patchToggleStatus(handle, device, toggleCtx, nowMs);
 
-  if (device.commandAck?.status) {
-    const ackTime = device.commandAck.handledAtSec
-      ? timeFormatter.format(new Date(device.commandAck.handledAtSec * 1000))
-      : "";
-    const ackText = `${device.commandAck.status}${ackTime ? ` (${ackTime})` : ""}`;
-    handle.ackDt.hidden = false;
-    handle.ackDd.hidden = false;
-    if (handle.ackDd.textContent !== ackText) handle.ackDd.textContent = ackText;
-  } else {
-    handle.ackDt.hidden = true;
-    handle.ackDd.hidden = true;
-  }
-
   const showToggle = canToggleLevel(device.accessLevel);
   handle.toggleBtn.hidden = !showToggle;
+  handle.actionsWrap.hidden = !showToggle;
   if (showToggle) {
     const cooldownUntil = cooldownUntilByDevice.get(device.id) || 0;
     const coolingDown = cooldownUntil > nowMs;
@@ -351,18 +326,150 @@ function patchDeviceCard(
       handle.toggleBtn.textContent = nextLabel;
     }
   }
+}
 
-  const otaLabel = fwUpdate ? `Update to v${fwUpdate}` : "Check OTA Update";
-  if (handle.otaBtn.textContent !== otaLabel) handle.otaBtn.textContent = otaLabel;
-  const toolsLabel = fwUpdate ? "Device tools · update available" : "Device tools";
-  if (handle.toolsSummary.textContent !== toolsLabel) handle.toolsSummary.textContent = toolsLabel;
-  handle.toolsSummary.classList.toggle("fw-update-available", fwUpdate !== null);
+export function renderDeviceSettings(
+  container: HTMLElement,
+  titleEl: HTMLElement,
+  device: DeviceRecord,
+  latestFirmware: ReadonlyMap<string, string | null>,
+  actions: DeviceSettingsActions
+): void {
+  const name = device.meta?.name || `Garage ${device.id}`;
+  titleEl.textContent = `${name} Settings`;
+  container.replaceChildren();
+
+  const currentColor = normalizeDoorColor(device.ui?.color);
+  const currentIcon = normalizeDoorIcon(device.ui?.icon);
+  const canEditAppearance = canOtaRebootLevel(device.accessLevel);
+
+  // 1. Appearance (Color & Icon)
+  const appearanceCard = el("article", "card");
+  appearanceCard.dataset.doorColor = currentColor;
+  appearanceCard.append(el("h3", "subsection-title", "Appearance"));
+  if (!canEditAppearance) {
+    appearanceCard.append(el("p", "muted", "Ask an admin or device manager to change this door's color or icon."));
+  }
+
+  appearanceCard.append(el("p", "picker-label", "Color"));
+  const colorGrid = el("div", "color-swatch-grid");
+  for (const spec of DOOR_COLORS) {
+    const btn = el("button", "color-swatch");
+    btn.type = "button";
+    btn.style.setProperty("--swatch-color", spec.light);
+    btn.setAttribute("aria-label", spec.label);
+    btn.title = spec.label;
+    btn.setAttribute("aria-pressed", String(spec.id === currentColor));
+    btn.disabled = !canEditAppearance;
+    btn.addEventListener("click", () => {
+      if (spec.id === currentColor) return;
+      void actions.onUpdateUi(device.id, spec.id, currentIcon);
+    });
+    colorGrid.append(btn);
+  }
+  appearanceCard.append(colorGrid);
+
+  appearanceCard.append(el("p", "picker-label", "Icon"));
+  const iconGrid = el("div", "icon-picker-grid");
+  for (const icon of DOOR_ICONS) {
+    const btn = el("button", "icon-option");
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(icon.id === currentIcon));
+    btn.disabled = !canEditAppearance;
+    btn.append(createDoorIconSvg(icon.id), el("span", undefined, icon.label));
+    btn.addEventListener("click", () => {
+      if (icon.id === currentIcon) return;
+      void actions.onUpdateUi(device.id, currentColor, icon.id);
+    });
+    iconGrid.append(btn);
+  }
+  appearanceCard.append(iconGrid);
+  container.append(appearanceCard);
+
+  // 2. Maintenance actions (OTA, Reboot, Re-check LAN Keys)
+  const showOtaReboot = canOtaRebootLevel(device.accessLevel);
   const showRecheck = canManageUsersLevel(device.accessLevel);
-  handle.otaBtn.hidden = !showOtaReboot;
-  handle.rebootBtn.hidden = !showOtaReboot;
-  handle.recheckBtn.hidden = !showRecheck;
-  handle.secondaryWrap.hidden = !showOtaReboot && !showRecheck;
-  handle.actionsWrap.hidden = !showToggle && handle.secondaryWrap.hidden;
+  const fwUpdate = showOtaReboot
+    ? availableFirmwareUpdate(device.meta?.firmwareVersion, latestFirmware.get(device.meta?.board ?? DEFAULT_OTA_BOARD))
+    : null;
+
+  if (showOtaReboot || showRecheck) {
+    const maintCard = el("article", "card");
+    maintCard.append(el("h3", "subsection-title", "Maintenance"));
+    const btnRow = el("div", "row");
+    if (showOtaReboot) {
+      const otaBtn = el(
+        "button",
+        fwUpdate ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
+        fwUpdate ? `Update to v${fwUpdate}` : "Check OTA Update"
+      );
+      otaBtn.type = "button";
+      otaBtn.addEventListener("click", () => actions.onConfirmedAction(device.id, name, "ota_update"));
+
+      const rebootBtn = el("button", "btn btn-secondary btn-sm", "Reboot");
+      rebootBtn.type = "button";
+      rebootBtn.addEventListener("click", () => actions.onConfirmedAction(device.id, name, "reboot"));
+      btnRow.append(otaBtn, rebootBtn);
+    }
+    if (showRecheck) {
+      const recheckBtn = el("button", "btn btn-secondary btn-sm", "Re-check LAN Keys");
+      recheckBtn.type = "button";
+      recheckBtn.addEventListener("click", () => actions.onConfirmedAction(device.id, name, "lan_recheck"));
+      btnRow.append(recheckBtn);
+    }
+    maintCard.append(btnRow);
+    container.append(maintCard);
+  }
+
+  // 3. Device Info / Diagnostics
+  const infoCard = el("article", "card");
+  infoCard.append(el("h3", "subsection-title", "Device Info"));
+  const dl = el("dl", "meta-list");
+  const updated = formatUpdated(device.state?.updatedAtSec);
+  const fwBase = device.meta?.firmwareVersion ? `v${device.meta.firmwareVersion}` : "—";
+  const fwText = fwUpdate ? `${fwBase} (v${fwUpdate} available)` : fwBase;
+  const fwDd = el("dd", fwUpdate ? "fw-update-available" : undefined, fwText);
+  const ssid = device.state?.ssid?.trim();
+  const rssiPart = device.state?.rssi !== undefined ? `${device.state.rssi} dBm` : undefined;
+  const wifi = ssid && rssiPart ? `${ssid} (${rssiPart})` : (ssid ?? rssiPart ?? "—");
+  const lastSeenDd = el("dd", undefined, updated.label);
+  lastSeenDd.title = exactTime(device.state?.updatedAtSec);
+
+  dl.append(
+    el("dt", undefined, "Device ID"),
+    el("dd", "mono", device.id),
+    el("dt", undefined, "Last seen"),
+    lastSeenDd,
+    el("dt", undefined, "Firmware"),
+    fwDd,
+    el("dt", undefined, "Local IP"),
+    el("dd", undefined, device.meta?.ip || "—"),
+    el("dt", undefined, "WiFi"),
+    el("dd", undefined, wifi)
+  );
+  if (device.commandAck?.status) {
+    const ackTime = device.commandAck.handledAtSec
+      ? timeFormatter.format(new Date(device.commandAck.handledAtSec * 1000))
+      : "";
+    dl.append(
+      el("dt", undefined, "Last Ack"),
+      el("dd", undefined, `${device.commandAck.status}${ackTime ? ` (${ackTime})` : ""}`)
+    );
+  }
+  infoCard.append(dl);
+  container.append(infoCard);
+
+  // 4. Local-only settings note
+  const lanCard = el("article", "card");
+  lanCard.append(
+    el("h3", "subsection-title", "Local Network Settings"),
+    el(
+      "p",
+      "muted",
+      "Device rename, WiFi network scan/management, reed sensor polarity, and local LAN key status are configured in the Android app while connected to home WiFi."
+    )
+  );
+  container.append(lanCard);
 }
 
 export function renderDevices(

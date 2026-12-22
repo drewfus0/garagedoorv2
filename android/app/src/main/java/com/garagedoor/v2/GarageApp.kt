@@ -4,6 +4,7 @@ import android.app.Application
 import com.garagedoor.v2.auth.AuthRepository
 import com.garagedoor.v2.data.FirebaseDataSource
 import com.garagedoor.v2.data.GarageRepository
+import com.garagedoor.v2.data.PrefsDoorUiCache
 import com.garagedoor.v2.data.PrefsSecretStore
 import com.garagedoor.v2.local.LocalApiClient
 import com.garagedoor.v2.local.NsdDiscoveryManager
@@ -27,7 +28,8 @@ class GarageApp : Application() {
             localApi = LocalApiClient(),
             cloudApi = firebaseDataSource,
             discoveredLanFlow = nsdDiscovery.discovered,
-            secretStore = PrefsSecretStore(this)
+            secretStore = PrefsSecretStore(this),
+            uiCache = PrefsDoorUiCache(this)
         )
     }
 }

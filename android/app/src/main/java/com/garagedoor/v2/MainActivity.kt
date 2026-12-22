@@ -7,8 +7,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -20,11 +31,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.garagedoor.v2.data.SelfAccessState
 import com.garagedoor.v2.enroll.AddDeviceScreen
+import com.garagedoor.v2.ui.AccountScreen
 import com.garagedoor.v2.ui.AllowlistScreen
 import com.garagedoor.v2.ui.AuthScreen
 import com.garagedoor.v2.ui.DashboardScreen
 import com.garagedoor.v2.ui.DeviceConfigScreen
 import com.garagedoor.v2.ui.GarageViewModel
+import com.garagedoor.v2.ui.MainTab
 import com.garagedoor.v2.ui.UserManagementScreen
 import com.garagedoor.v2.update.UpdatePrompt
 
@@ -67,6 +80,9 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 device = selectedDevice,
                 savedNetworks = state.savedWifiNetworks,
                 scannedNetworks = state.scannedWifiNetworks,
+                latestFirmwareByBoard = state.latestFirmwareByBoard,
+                offlineLanMode = state.offlineLanMode,
+                allowCloudActions = !state.offlineLanMode && state.user != null,
                 isBusy = state.isConfigBusy,
                 isApRecoveryConnected = state.isApRecoveryConnected,
                 apUsesSystemDialog = state.apUsesSystemDialog,
@@ -79,7 +95,9 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                 onScanWifi = { vm.scanWifi(selectedDevice) },
                 onSaveWifi = { ssid, pass, enabled -> vm.saveWifiNetwork(selectedDevice, ssid, pass, enabled) },
                 onDeleteWifi = { ssid -> vm.deleteWifiNetwork(selectedDevice, ssid) },
-                onUpdateDevice = { name, inverted -> vm.updateDeviceSettings(selectedDevice, name, inverted) }
+                onUpdateDevice = { name, inverted -> vm.updateDeviceSettings(selectedDevice, name, inverted) },
+                onUpdateUi = { color, icon -> vm.updateDeviceUi(selectedDevice, color, icon) },
+                onCloudAction = { action -> vm.requestCloudAction(selectedDevice, action) }
             )
         }
 
@@ -142,21 +160,61 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
         }
 
         else -> {
-            DashboardScreen(
-                state = state,
-                onToggle = vm::toggleDevice,
-                onCloudAction = vm::requestCloudAction,
-                onOpenConfig = vm::openDeviceConfig,
-                onOpenUsers = vm::openUserManagement,
-                onOpenAddDevice = vm::openAddDevice,
-                onRequestDoorAccess = vm::submitAccessRequest,
-                onCancelOwnRequest = vm::cancelAccessRequest,
-                onSignOut = {
-                    if (state.offlineLanMode) vm.exitOfflineLanMode() else vm.signOut()
-                },
-                onDismissStatus = vm::clearStatusMessage,
-                onPresenceTick = vm::presenceTick
-            )
+            val showBottomNav = !state.offlineLanMode && state.user != null
+            val pendingCount = state.accessRequests.size
+            Scaffold(
+                bottomBar = {
+                    if (showBottomNav) {
+                        NavigationBar {
+                            NavigationBarItem(
+                                selected = state.activeTab == MainTab.DOORS,
+                                onClick = { vm.selectTab(MainTab.DOORS) },
+                                icon = { Icon(Icons.Filled.Home, contentDescription = "Doors") },
+                                label = { Text("Doors") }
+                            )
+                            NavigationBarItem(
+                                selected = state.activeTab == MainTab.ACCOUNT,
+                                onClick = { vm.selectTab(MainTab.ACCOUNT) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (pendingCount > 0) {
+                                                Badge { Text("$pendingCount") }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Filled.Person, contentDescription = "Account")
+                                    }
+                                },
+                                label = { Text("Account") }
+                            )
+                        }
+                    }
+                }
+            ) { navPadding ->
+                if (!showBottomNav || state.activeTab == MainTab.DOORS) {
+                    DashboardScreen(
+                        state = state,
+                        onToggle = vm::toggleDevice,
+                        onOpenConfig = vm::openDeviceConfig,
+                        onSignIn = vm::exitOfflineLanMode,
+                        onDismissStatus = vm::clearStatusMessage,
+                        onPresenceTick = vm::presenceTick,
+                        modifier = Modifier.padding(bottom = navPadding.calculateBottomPadding())
+                    )
+                } else {
+                    AccountScreen(
+                        state = state,
+                        onOpenUsers = vm::openUserManagement,
+                        onOpenAddDevice = vm::openAddDevice,
+                        onRequestDoorAccess = vm::submitAccessRequest,
+                        onCancelOwnRequest = vm::cancelAccessRequest,
+                        onSignOut = vm::signOut,
+                        onDismissStatus = vm::clearStatusMessage,
+                        modifier = Modifier.padding(bottom = navPadding.calculateBottomPadding())
+                    )
+                }
+            }
         }
     }
 }

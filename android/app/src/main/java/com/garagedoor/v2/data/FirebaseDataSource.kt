@@ -38,6 +38,8 @@ interface CloudGarageApi {
         Result.failure(UnsupportedOperationException("ping not supported"))
     /** Asks the device for this user's LAN key (it checks the grant, then publishes the key). */
     suspend fun requestLanKey(deviceId: String): Result<Unit>
+    suspend fun updateDeviceUi(deviceId: String, ui: DoorUi): Result<Unit> =
+        Result.failure(UnsupportedOperationException("updateDeviceUi not supported"))
     suspend fun submitAccessRequest(
         displayName: String,
         note: String,
@@ -278,6 +280,7 @@ class FirebaseDataSource(
                                 pingId = child.child("ping").child("id").getValue(String::class.java),
                                 pongId = child.child("pong").child("id").getValue(String::class.java),
                                 lanUserKey = myUid?.let { encodeLanKey(it, child.child("lanKeys").child(it)) },
+                                ui = parseDoorUi(child.child("ui")),
                                 accessLevel = DeviceAccessLevel.MANAGE_USERS
                             )
                         }
@@ -391,6 +394,10 @@ class FirebaseDataSource(
 
                 listenSubnode(baseRef.child("pong")) { pong ->
                     updateSnapshot(deviceId, level) { cur -> cur.copy(pongId = pong.child("id").getValue(String::class.java)) }
+                }
+
+                listenSubnode(baseRef.child("ui")) { uiSnap ->
+                    updateSnapshot(deviceId, level) { cur -> cur.copy(ui = parseDoorUi(uiSnap)) }
                 }
 
                 if (myUid != null) {
@@ -733,5 +740,26 @@ class FirebaseDataSource(
             uid = snap.child("uid").getValue(String::class.java),
             from = snap.child("from").getValue(String::class.java)
         )
+    }
+
+    private fun parseDoorUi(snap: DataSnapshot): DoorUi? {
+        if (!snap.exists()) return null
+        val color = DoorColor.fromWire(snap.child("color").getValue(String::class.java))
+        val icon = DoorIcon.fromWire(snap.child("icon").getValue(String::class.java))
+        return DoorUi(color = color, icon = icon)
+    }
+
+    override suspend fun updateDeviceUi(deviceId: String, ui: DoorUi): Result<Unit> = runCatching {
+        database.getReference("devices")
+            .child(deviceId)
+            .child("ui")
+            .setValue(
+                mapOf(
+                    "color" to ui.color.wireValue,
+                    "icon" to ui.icon.wireValue
+                )
+            )
+            .await()
+        Unit
     }
 }

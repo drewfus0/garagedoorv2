@@ -2,6 +2,51 @@ package com.garagedoor.v2.data
 
 import com.garagedoor.v2.local.LanEndpoint
 
+enum class DoorColor(
+    val wireValue: String,
+    val label: String,
+    val lightArgb: Int,
+    val darkArgb: Int,
+    val lightContainerArgb: Int,
+    val darkContainerArgb: Int
+) {
+    BLUE("blue", "Blue", 0xFF2563EB.toInt(), 0xFF60A5FA.toInt(), 0xFFDBEAFE.toInt(), 0xFF172554.toInt()),
+    TEAL("teal", "Teal", 0xFF0D9488.toInt(), 0xFF2DD4BF.toInt(), 0xFFCCFBF1.toInt(), 0xFF134E4A.toInt()),
+    GREEN("green", "Green", 0xFF16A34A.toInt(), 0xFF4ADE80.toInt(), 0xFFDCFCE7.toInt(), 0xFF052E16.toInt()),
+    AMBER("amber", "Amber", 0xFFD97706.toInt(), 0xFFFBBF24.toInt(), 0xFFFEF3C7.toInt(), 0xFF451A03.toInt()),
+    ORANGE("orange", "Orange", 0xFFEA580C.toInt(), 0xFFFB923C.toInt(), 0xFFFFEDD5.toInt(), 0xFF431407.toInt()),
+    RED("red", "Red", 0xFFDC2626.toInt(), 0xFFF87171.toInt(), 0xFFFEE2E2.toInt(), 0xFF450A0A.toInt()),
+    PURPLE("purple", "Purple", 0xFF7C3AED.toInt(), 0xFFA78BFA.toInt(), 0xFFEDE9FE.toInt(), 0xFF2E1065.toInt()),
+    PINK("pink", "Pink", 0xFFDB2777.toInt(), 0xFFF472B6.toInt(), 0xFFFCE7F3.toInt(), 0xFF500724.toInt()),
+    SLATE("slate", "Slate", 0xFF475569.toInt(), 0xFF94A3B8.toInt(), 0xFFE2E8F0.toInt(), 0xFF1E293B.toInt());
+
+    companion object {
+        fun fromWire(value: String?): DoorColor =
+            entries.firstOrNull { it.wireValue == value } ?: BLUE
+    }
+}
+
+enum class DoorIcon(val wireValue: String, val label: String) {
+    GARAGE("garage", "Garage"),
+    CAR("car", "Car"),
+    HOME("home", "Home"),
+    WAREHOUSE("warehouse", "Warehouse"),
+    WORKSHOP("workshop", "Workshop"),
+    GATE("gate", "Gate"),
+    BIKE("bike", "Bike"),
+    KEY("key", "Key");
+
+    companion object {
+        fun fromWire(value: String?): DoorIcon =
+            entries.firstOrNull { it.wireValue == value } ?: GARAGE
+    }
+}
+
+data class DoorUi(
+    val color: DoorColor = DoorColor.BLUE,
+    val icon: DoorIcon = DoorIcon.GARAGE
+)
+
 enum class DoorState {
     OPEN,
     CLOSED,
@@ -130,6 +175,7 @@ data class CloudDeviceSnapshot(
     val pongId: String? = null,
     /** This user's per-device LAN key from /devices/<id>/lanKeys/<uid>, encoded by [com.garagedoor.v2.local.LanCredential]. */
     val lanUserKey: String? = null,
+    val ui: DoorUi? = null,
     val accessLevel: DeviceAccessLevel = DeviceAccessLevel.MANAGE_USERS
 )
 
@@ -158,6 +204,7 @@ data class GarageDevice(
     val lastToggle: LastToggleRecord? = null,
     val pingId: String? = null,
     val pongId: String? = null,
+    val ui: DoorUi = DoorUi(),
     /** Known to Firebase (not only seen on the LAN), so it can be pinged. */
     val inCloud: Boolean = false
 ) {

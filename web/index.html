@@ -16,20 +16,16 @@
           <img src="/icon.svg" alt="" width="32" height="32" class="brand-icon" />
           <h1>RainbowGarage v2</h1>
         </div>
-        <div id="user-bar" class="user-bar" hidden>
-          <span id="user-email" class="user-email"></span>
-          <a id="link-android-apk" class="btn btn-secondary btn-sm" href="#" rel="noopener" hidden>Android app</a>
-          <button id="btn-sign-out" type="button" class="btn btn-secondary btn-sm">Sign out</button>
-        </div>
+        <nav id="main-nav" class="main-nav" aria-label="Primary" hidden>
+          <div class="main-nav-inner">
+            <button id="nav-doors" type="button" class="nav-link" aria-current="page">Doors</button>
+            <button id="nav-android-app" type="button" class="nav-link">Android App</button>
+            <button id="nav-account" type="button" class="nav-link">
+              Account <span id="pending-requests-badge" class="badge" hidden>0</span>
+            </button>
+          </div>
+        </nav>
       </div>
-      <nav id="main-nav" class="main-nav" aria-label="Primary" hidden>
-        <div class="main-nav-inner">
-          <button id="nav-doors" type="button" class="nav-link" aria-current="page">Garage Doors</button>
-          <button id="nav-users" type="button" class="nav-link" hidden>
-            Users <span id="pending-requests-badge" class="badge" hidden>0</span>
-          </button>
-        </div>
-      </nav>
     </header>
 
     <main class="container">
@@ -168,6 +164,7 @@
           <div class="row">
             <button id="btn-copy-uid" type="button" class="btn btn-secondary btn-sm">Copy UID</button>
             <button id="btn-retry-access" type="button" class="btn btn-secondary btn-sm">Check Access</button>
+            <button id="btn-allowlist-sign-out" type="button" class="btn btn-secondary btn-sm">Sign out</button>
           </div>
         </div>
 
@@ -180,153 +177,254 @@
         </details>
       </section>
 
-      <!-- Main device dashboard -->
+      <!-- Main doors dashboard -->
       <section id="view-dashboard" aria-labelledby="devices-heading" hidden>
-        <div class="section-header section-header-row">
-          <h2 id="devices-heading">Garage Doors</h2>
-          <button id="btn-request-door-access" type="button" class="btn btn-secondary btn-sm" hidden>
-            Request Door Access
-          </button>
-        </div>
-        <div id="dashboard-pending-request" class="request-status-box" hidden>
-          <div class="row" style="justify-content: space-between">
-            <div>
-              <p class="request-status-title">Pending door access request</p>
-              <p id="dashboard-pending-summary" class="muted" style="margin-block-end: 0"></p>
-            </div>
-            <button id="btn-dashboard-cancel-request" type="button" class="btn btn-secondary btn-sm">
-              Cancel
-            </button>
-          </div>
+        <div class="section-header">
+          <h2 id="devices-heading">Doors</h2>
         </div>
         <div id="devices-grid" class="devices-grid"></div>
         <div id="devices-empty" class="card centered" hidden>
-          <p class="muted">No devices registered under <code>/devices</code> yet.</p>
+          <p class="muted">No doors registered yet.</p>
         </div>
       </section>
 
-      <!-- Multi-user & permissions management view -->
-      <section id="view-users" aria-labelledby="users-heading" hidden>
+      <!-- Door settings page -->
+      <section id="view-device-settings" aria-labelledby="settings-device-title" hidden>
+        <div class="section-header section-header-row">
+          <button id="btn-settings-back" type="button" class="btn btn-secondary btn-sm">← Doors</button>
+          <h2 id="settings-device-title">Door Settings</h2>
+        </div>
+        <div id="settings-content" class="stack-list"></div>
+      </section>
+
+      <!-- Android App page (accepted users only) -->
+      <section id="view-android-app" aria-labelledby="android-app-heading" hidden>
         <div class="section-header">
-          <h2 id="users-heading">User Management</h2>
-          <p id="users-scope-hint" class="muted"></p>
+          <h2 id="android-app-heading">Android App</h2>
+          <p class="muted">
+            Control your garage doors from your phone or car with native LAN direct speed and Android Auto support.
+          </p>
         </div>
 
-        <section class="users-section" aria-labelledby="pending-requests-heading">
-          <h3 id="pending-requests-heading" class="subsection-title">Pending Access Requests</h3>
-          <div id="requests-list" class="stack-list"></div>
-          <div id="requests-empty" class="card centered">
-            <p class="muted">No pending access requests.</p>
+        <article class="card stack-list">
+          <div>
+            <h3 class="subsection-title">What's included</h3>
+            <ul class="feature-list">
+              <li><strong>Local LAN direct control</strong> — fast, low-latency toggles over home WiFi using per-user LAN keys, even if the internet is down.</li>
+              <li><strong>Cloud fallback</strong> — monitor door state and toggle from anywhere over Firebase.</li>
+              <li><strong>Android Auto</strong> — simple, glove-friendly door list with your door icons and colors right on your car display.</li>
+              <li><strong>Device configuration</strong> — rename doors, scan and manage WiFi networks, and adjust reed sensor polarity on home WiFi.</li>
+            </ul>
           </div>
-        </section>
 
-        <section class="users-section" aria-labelledby="current-users-heading">
-          <h3 id="current-users-heading" class="subsection-title">Authorized Users</h3>
-          <div id="users-list" class="stack-list"></div>
-          <div id="users-empty" class="card centered" hidden>
-            <p class="muted">No users found.</p>
+          <div id="android-app-play-box" class="play-store-box">
+            <div class="play-store-meta">
+              <p id="android-app-version" class="play-store-version" hidden></p>
+              <p id="android-app-notes" class="muted" hidden></p>
+              <p id="android-app-unavailable" class="muted">
+                The Google Play link has not been configured yet. Ask an admin to publish it.
+              </p>
+            </div>
+            <a
+              id="android-app-play-link"
+              class="btn btn-primary"
+              href="#"
+              target="_blank"
+              rel="noopener noreferrer"
+              hidden
+            >
+              Get it on Google Play
+            </a>
           </div>
-        </section>
+        </article>
 
-        <details id="adopt-section" class="users-section card collapsible-card" hidden>
-          <summary><h3 id="adopt-heading" class="subsection-title">Adopt a Device</h3></summary>
+        <details id="android-app-admin-section" class="users-section card collapsible-card" hidden>
+          <summary><h3 class="subsection-title">Configure Play Store Link (Admin)</h3></summary>
           <p class="muted">
-            Open a window for the device ID on the board's sticker, then join its setup WiFi from any phone or laptop
-            and save your home WiFi on the page that opens. The device registers itself and appears below; the sticker
-            password proves it is the real board. The password stays in this browser.
+            Stored in Firebase Realtime Database and readable only by approved users. Leave the URL blank to clear it.
           </p>
-          <form id="adopt-form" novalidate>
+          <form id="android-app-config-form" novalidate>
+            <div class="field">
+              <label for="cfg-play-url">Google Play URL</label>
+              <input
+                id="cfg-play-url"
+                type="url"
+                maxlength="512"
+                placeholder="https://play.google.com/apps/testing/com.garagedoor.v2"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </div>
             <div class="form-grid">
               <div class="field">
-                <label for="adopt-device-id">Device ID</label>
-                <input id="adopt-device-id" type="text" maxlength="6" placeholder="e.g. 9cba9d"
-                  autocorrect="off" autocapitalize="none" spellcheck="false" required />
+                <label for="cfg-app-version">Latest Version (optional)</label>
+                <input id="cfg-app-version" type="text" maxlength="32" placeholder="e.g. 2.1.0" />
               </div>
               <div class="field">
-                <label for="adopt-password">Setup WiFi password (sticker)</label>
-                <input id="adopt-password" type="text" class="mono" maxlength="16" autocomplete="off"
-                  autocorrect="off" autocapitalize="none" spellcheck="false" required />
-              </div>
-              <div class="field">
-                <label for="adopt-window">Window</label>
-                <select id="adopt-window"></select>
+                <label for="cfg-app-notes">Notes (optional)</label>
+                <input id="cfg-app-notes" type="text" maxlength="500" placeholder="e.g. Closed testing track" />
               </div>
             </div>
-            <p id="adopt-error" class="error-text" role="alert" hidden></p>
-            <button id="btn-adopt-open" type="submit" class="btn btn-primary">Open Adoption Window</button>
-          </form>
-          <div id="adopt-list" class="stack-list"></div>
-        </details>
-
-        <details class="users-section card collapsible-card">
-          <summary><h3 id="add-user-heading" class="subsection-title">Add or Grant User by UID</h3></summary>
-          <form id="add-user-form" aria-labelledby="add-user-heading" novalidate>
-            <div class="form-grid">
-              <div class="field">
-                <label for="add-user-uid">Firebase UID <span aria-hidden="true">*</span></label>
-                <input
-                  id="add-user-uid"
-                  name="uid"
-                  type="text"
-                  autocorrect="off"
-                  autocapitalize="none"
-                  spellcheck="false"
-                  required
-                />
-              </div>
-              <div class="field">
-                <label for="add-user-name">Display Name</label>
-                <input
-                  id="add-user-name"
-                  name="displayName"
-                  type="text"
-                  maxlength="64"
-                  placeholder="Optional"
-                />
-              </div>
-              <div class="field">
-                <label for="add-user-email">Email</label>
-                <input
-                  id="add-user-email"
-                  name="email"
-                  type="email"
-                  autocorrect="off"
-                  autocapitalize="none"
-                  spellcheck="false"
-                  maxlength="128"
-                  placeholder="Optional"
-                />
-              </div>
-            </div>
-
-            <div id="add-user-admin-row" class="checkbox-row" hidden>
-              <input id="add-user-is-admin" type="checkbox" name="isAdmin" />
-              <label for="add-user-is-admin">Global Admin (full control over all doors &amp; users)</label>
-            </div>
-
-            <fieldset id="add-user-devices-fieldset" class="perm-fieldset">
-              <legend>Per-Device Permissions</legend>
-              <div id="add-user-devices-list" class="perm-device-grid"></div>
-            </fieldset>
-
-            <p id="add-user-error" class="error-text" role="alert" hidden></p>
-            <button id="btn-add-user" type="submit" class="btn btn-primary">Save User Access</button>
+            <p id="cfg-app-error" class="error-text" role="alert" hidden></p>
+            <button id="btn-save-app-config" type="submit" class="btn btn-primary">Save Play Store Link</button>
           </form>
         </details>
-
       </section>
 
-      <!-- Android app download (signed-in users, once a release exists) -->
-      <section id="android-download" class="card android-download" aria-labelledby="android-download-heading" hidden>
-        <div class="android-download-text">
-          <h2 id="android-download-heading">Android app</h2>
-          <p id="android-download-meta" class="muted"></p>
-          <p class="muted android-download-hint">
-            On your phone, open the downloaded file to install it. Android may ask you to allow installs from your
-            browser first. After that, the app updates itself.
-          </p>
+      <!-- Account & user management view -->
+      <section id="view-account" aria-labelledby="account-heading" hidden>
+        <div class="section-header">
+          <h2 id="account-heading">Account</h2>
         </div>
-        <a id="android-download-link" class="btn btn-primary" href="#" rel="noopener">Download APK</a>
+
+        <article class="card user-card users-section">
+          <div class="user-card-header">
+            <div>
+              <h3 id="account-display-name" class="user-card-title"></h3>
+              <div id="account-email" class="user-card-sub"></div>
+            </div>
+            <span id="account-role-pill" class="role-pill role-pill-member">Member</span>
+          </div>
+
+          <div class="uid-box">
+            <span class="uid-label">Your user ID</span>
+            <code id="account-uid" class="uid-value"></code>
+            <div class="row">
+              <button id="btn-account-copy-uid" type="button" class="btn btn-secondary btn-sm">Copy UID</button>
+            </div>
+          </div>
+
+          <div id="account-access-summary" class="muted"></div>
+
+          <div id="account-pending-request" class="request-status-box" hidden>
+            <div class="row" style="justify-content: space-between">
+              <div>
+                <p class="request-status-title">Pending door access request</p>
+                <p id="account-pending-summary" class="muted" style="margin-block-end: 0"></p>
+              </div>
+              <button id="btn-account-cancel-request" type="button" class="btn btn-secondary btn-sm">
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div class="row">
+            <button id="btn-request-door-access" type="button" class="btn btn-secondary btn-sm" hidden>
+              Request Door Access
+            </button>
+            <button id="btn-sign-out" type="button" class="btn btn-secondary btn-sm">Sign out</button>
+          </div>
+        </article>
+
+        <div id="account-management-section" hidden>
+          <div class="section-header">
+            <h2 id="users-heading">User Management</h2>
+            <p id="users-scope-hint" class="muted"></p>
+          </div>
+
+          <section class="users-section" aria-labelledby="pending-requests-heading">
+            <h3 id="pending-requests-heading" class="subsection-title">Pending Access Requests</h3>
+            <div id="requests-list" class="stack-list"></div>
+            <div id="requests-empty" class="card centered">
+              <p class="muted">No pending access requests.</p>
+            </div>
+          </section>
+
+          <section class="users-section" aria-labelledby="current-users-heading">
+            <h3 id="current-users-heading" class="subsection-title">Authorized Users</h3>
+            <div id="users-list" class="stack-list"></div>
+            <div id="users-empty" class="card centered" hidden>
+              <p class="muted">No users found.</p>
+            </div>
+          </section>
+
+          <details id="adopt-section" class="users-section card collapsible-card" hidden>
+            <summary><h3 id="adopt-heading" class="subsection-title">Adopt a Device</h3></summary>
+            <p class="muted">
+              Open a window for the device ID on the board's sticker, then join its setup WiFi from any phone or laptop
+              and save your home WiFi on the page that opens. The device registers itself and appears below; the sticker
+              password proves it is the real board. The password stays in this browser.
+            </p>
+            <form id="adopt-form" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="adopt-device-id">Device ID</label>
+                  <input id="adopt-device-id" type="text" maxlength="6" placeholder="e.g. 9cba9d"
+                    autocorrect="off" autocapitalize="none" spellcheck="false" required />
+                </div>
+                <div class="field">
+                  <label for="adopt-password">Setup WiFi password (sticker)</label>
+                  <input id="adopt-password" type="text" class="mono" maxlength="16" autocomplete="off"
+                    autocorrect="off" autocapitalize="none" spellcheck="false" required />
+                </div>
+                <div class="field">
+                  <label for="adopt-window">Window</label>
+                  <select id="adopt-window"></select>
+                </div>
+              </div>
+              <p id="adopt-error" class="error-text" role="alert" hidden></p>
+              <button id="btn-adopt-open" type="submit" class="btn btn-primary">Open Adoption Window</button>
+            </form>
+            <div id="adopt-list" class="stack-list"></div>
+          </details>
+
+          <details class="users-section card collapsible-card">
+            <summary><h3 id="add-user-heading" class="subsection-title">Add or Grant User by UID</h3></summary>
+            <form id="add-user-form" aria-labelledby="add-user-heading" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="add-user-uid">Firebase UID <span aria-hidden="true">*</span></label>
+                  <input
+                    id="add-user-uid"
+                    name="uid"
+                    type="text"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    required
+                  />
+                </div>
+                <div class="field">
+                  <label for="add-user-name">Display Name</label>
+                  <input
+                    id="add-user-name"
+                    name="displayName"
+                    type="text"
+                    maxlength="64"
+                    placeholder="Optional"
+                  />
+                </div>
+                <div class="field">
+                  <label for="add-user-email">Email</label>
+                  <input
+                    id="add-user-email"
+                    name="email"
+                    type="email"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    maxlength="128"
+                    placeholder="Optional"
+                  />
+                </div>
+              </div>
+
+              <div id="add-user-admin-row" class="checkbox-row" hidden>
+                <input id="add-user-is-admin" type="checkbox" name="isAdmin" />
+                <label for="add-user-is-admin">Global Admin (full control over all doors &amp; users)</label>
+              </div>
+
+              <fieldset id="add-user-devices-fieldset" class="perm-fieldset">
+                <legend>Per-Device Permissions</legend>
+                <div id="add-user-devices-list" class="perm-device-grid"></div>
+              </fieldset>
+
+              <p id="add-user-error" class="error-text" role="alert" hidden></p>
+              <button id="btn-add-user" type="submit" class="btn btn-primary">Save User Access</button>
+            </form>
+          </details>
+        </div>
       </section>
     </main>
 

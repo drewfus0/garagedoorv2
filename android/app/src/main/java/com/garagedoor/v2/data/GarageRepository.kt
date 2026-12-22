@@ -59,11 +59,27 @@ private fun isLegacySharedSecretId(storeId: String): Boolean = !storeId.endsWith
  * - Prefers LAN HMAC direct calls when on home WiFi for instant offline-capable actuation.
  * - Automatically falls back to Firebase RTDB when remote or if LAN call is unreachable.
  */
+interface DoorUiCache {
+    fun get(deviceId: String): DoorUi?
+    fun save(deviceId: String, ui: DoorUi)
+    fun clearAll()
+}
+
+class InMemoryDoorUiCache : DoorUiCache {
+    private val map = mutableMapOf<String, DoorUi>()
+    override fun get(deviceId: String): DoorUi? = map[deviceId]
+    override fun save(deviceId: String, ui: DoorUi) {
+        map[deviceId] = ui
+    }
+    override fun clearAll() = map.clear()
+}
+
 class GarageRepository(
     private val localApi: LocalGarageApi,
     private val cloudApi: CloudGarageApi,
     private val discoveredLanFlow: StateFlow<Map<String, DiscoveredLanDevice>>,
     private val secretStore: LocalSecretStore,
+    private val uiCache: DoorUiCache = InMemoryDoorUiCache(),
     private val clockEpochSec: () -> Long = { System.currentTimeMillis() / 1000L }
 ) {
     private data class CachedLanStatus(
@@ -91,6 +107,7 @@ class GarageRepository(
                     } else if (secretStore.getSecret(storeId) != null) {
                         secretStore.removeSecret(storeId)
                     }
+                    cloudDev.ui?.let { uiCache.save(cloudDev.id, it) }
                 }
             }
 
@@ -133,6 +150,7 @@ class GarageRepository(
                     lastToggle = cloud?.lastToggle,
                     pingId = cloud?.pingId,
                     pongId = cloud?.pongId,
+                    ui = cloud?.ui ?: uiCache.get(id) ?: DoorUi(),
                     inCloud = cloud != null
                 )
             }.sortedBy { it.name.lowercase() }

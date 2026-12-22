@@ -1,5 +1,6 @@
 import { onValue, ref, serverTimestamp, set, type Unsubscribe } from "firebase/database";
 import { db } from "./firebase";
+import { type DoorColor, type DoorIcon } from "./doorTheme";
 import { type CurrentUserAccess, type DeviceAccessLevel } from "./users";
 
 export type DoorState = "open" | "closed" | "unknown";
@@ -62,10 +63,16 @@ export interface DevicePong {
   atSec?: number;
 }
 
+export interface DeviceUi {
+  color?: DoorColor;
+  icon?: DoorIcon;
+}
+
 export interface DeviceRecord {
   id: string;
   meta?: DeviceMeta;
   state?: DeviceState;
+  ui?: DeviceUi;
   commandAck?: DeviceCommandAck;
   command?: DeviceCommand;
   localToggle?: DeviceLocalToggle;
@@ -100,6 +107,7 @@ export function subscribeDevicesForAccess(
             id,
             meta: value?.meta,
             state: value?.state,
+            ui: value?.ui,
             commandAck: value?.commandAck,
             command: value?.command,
             localToggle: value?.localToggle,
@@ -176,6 +184,17 @@ export function subscribeDevicesForAccess(
         (snap) => {
           const val = (snap.val() as DeviceState | null) ?? undefined;
           updateField((cur) => ({ ...cur, state: val }));
+        },
+        handleErr
+      )
+    );
+
+    unsubs.push(
+      onValue(
+        ref(db, `/devices/${deviceId}/ui`),
+        (snap) => {
+          const val = (snap.val() as DeviceUi | null) ?? undefined;
+          updateField((cur) => ({ ...cur, ui: val }));
         },
         handleErr
       )
@@ -287,4 +306,11 @@ export async function sendDevicePing(deviceId: string, userUid: string, pingId: 
 
 export function newPingId(): string {
   return crypto.randomUUID();
+}
+
+export async function updateDeviceUi(deviceId: string, ui: { color: DoorColor; icon: DoorIcon }): Promise<void> {
+  await set(ref(db, `/devices/${deviceId}/ui`), {
+    color: ui.color,
+    icon: ui.icon,
+  });
 }

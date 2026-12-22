@@ -8,9 +8,15 @@ import {
   newPingId,
   sendDevicePing,
   subscribeDevicesForAccess,
+  updateDeviceUi,
   type DeviceAction,
   type DeviceRecord,
 } from "./devices";
+import {
+  saveAndroidAppConfig,
+  subscribeAndroidAppConfig,
+  type AndroidAppConfig,
+} from "./appConfig";
 import { PresenceTracker } from "./presence";
 import { projectId } from "./firebase";
 import {
@@ -31,6 +37,7 @@ import {
   readDeviceLevelSelects,
   renderDeviceLevelSelects,
   renderDevices,
+  renderDeviceSettings,
   renderUsersView,
 } from "./ui";
 import {
@@ -73,24 +80,49 @@ function requireEl<T extends HTMLElement>(id: string): T {
 }
 
 const statusBanner = requireEl<HTMLDivElement>("status-banner");
-const userBar = requireEl<HTMLDivElement>("user-bar");
-const userEmailEl = requireEl<HTMLSpanElement>("user-email");
-const androidApkLink = requireEl<HTMLAnchorElement>("link-android-apk");
-const androidDownloadCard = requireEl<HTMLElement>("android-download");
-const androidDownloadLink = requireEl<HTMLAnchorElement>("android-download-link");
-const androidDownloadMeta = requireEl<HTMLParagraphElement>("android-download-meta");
 const btnSignOut = requireEl<HTMLButtonElement>("btn-sign-out");
+const btnAllowlistSignOut = requireEl<HTMLButtonElement>("btn-allowlist-sign-out");
 
 const mainNav = requireEl<HTMLElement>("main-nav");
 const navDoors = requireEl<HTMLButtonElement>("nav-doors");
-const navUsers = requireEl<HTMLButtonElement>("nav-users");
+const navAndroidApp = requireEl<HTMLButtonElement>("nav-android-app");
+const navAccount = requireEl<HTMLButtonElement>("nav-account");
 const pendingRequestsBadge = requireEl<HTMLSpanElement>("pending-requests-badge");
 
 const viewLoading = requireEl<HTMLElement>("view-loading");
 const viewAuth = requireEl<HTMLElement>("view-auth");
 const viewNotAllowlisted = requireEl<HTMLElement>("view-not-allowlisted");
 const viewDashboard = requireEl<HTMLElement>("view-dashboard");
-const viewUsers = requireEl<HTMLElement>("view-users");
+const viewDeviceSettings = requireEl<HTMLElement>("view-device-settings");
+const viewAndroidApp = requireEl<HTMLElement>("view-android-app");
+const viewAccount = requireEl<HTMLElement>("view-account");
+
+const btnSettingsBack = requireEl<HTMLButtonElement>("btn-settings-back");
+const settingsDeviceTitle = requireEl<HTMLElement>("settings-device-title");
+const settingsContent = requireEl<HTMLDivElement>("settings-content");
+
+const androidAppVersion = requireEl<HTMLParagraphElement>("android-app-version");
+const androidAppNotes = requireEl<HTMLParagraphElement>("android-app-notes");
+const androidAppUnavailable = requireEl<HTMLParagraphElement>("android-app-unavailable");
+const androidAppPlayLink = requireEl<HTMLAnchorElement>("android-app-play-link");
+const androidAppAdminSection = requireEl<HTMLDetailsElement>("android-app-admin-section");
+const androidAppConfigForm = requireEl<HTMLFormElement>("android-app-config-form");
+const cfgPlayUrlInput = requireEl<HTMLInputElement>("cfg-play-url");
+const cfgAppVersionInput = requireEl<HTMLInputElement>("cfg-app-version");
+const cfgAppNotesInput = requireEl<HTMLInputElement>("cfg-app-notes");
+const cfgAppErrorEl = requireEl<HTMLParagraphElement>("cfg-app-error");
+const btnSaveAppConfig = requireEl<HTMLButtonElement>("btn-save-app-config");
+
+const accountDisplayName = requireEl<HTMLElement>("account-display-name");
+const accountEmail = requireEl<HTMLElement>("account-email");
+const accountRolePill = requireEl<HTMLElement>("account-role-pill");
+const accountUid = requireEl<HTMLElement>("account-uid");
+const btnAccountCopyUid = requireEl<HTMLButtonElement>("btn-account-copy-uid");
+const accountAccessSummary = requireEl<HTMLDivElement>("account-access-summary");
+const accountPendingRequest = requireEl<HTMLDivElement>("account-pending-request");
+const accountPendingSummary = requireEl<HTMLParagraphElement>("account-pending-summary");
+const btnAccountCancelRequest = requireEl<HTMLButtonElement>("btn-account-cancel-request");
+const accountManagementSection = requireEl<HTMLDivElement>("account-management-section");
 
 const btnGoogleSignIn = requireEl<HTMLButtonElement>("btn-google-signin");
 const loginForm = requireEl<HTMLFormElement>("login-form");
@@ -116,9 +148,6 @@ const btnCopyUid = requireEl<HTMLButtonElement>("btn-copy-uid");
 const btnRetryAccess = requireEl<HTMLButtonElement>("btn-retry-access");
 
 const btnRequestDoorAccess = requireEl<HTMLButtonElement>("btn-request-door-access");
-const dashboardPendingRequest = requireEl<HTMLDivElement>("dashboard-pending-request");
-const dashboardPendingSummary = requireEl<HTMLParagraphElement>("dashboard-pending-summary");
-const btnDashboardCancelRequest = requireEl<HTMLButtonElement>("btn-dashboard-cancel-request");
 const devicesGrid = requireEl<HTMLDivElement>("devices-grid");
 const devicesEmpty = requireEl<HTMLDivElement>("devices-empty");
 
@@ -162,12 +191,15 @@ const confirmSubmitBtn = requireEl<HTMLButtonElement>("confirm-submit-btn");
 
 let currentUser: User | null = null;
 let currentAccess: CurrentUserAccess | null = null;
-let activeTab: "dashboard" | "users" = "dashboard";
+let activeTab: "dashboard" | "android-app" | "account" = "dashboard";
+let selectedSettingsDeviceId: string | null = null;
 
 let selfAccessUnsub: Unsubscribe | null = null;
 let selfRequestUnsub: Unsubscribe | null = null;
 let directoryUnsub: Unsubscribe | null = null;
 let devicesUnsub: Unsubscribe | null = null;
+let appConfigUnsub: Unsubscribe | null = null;
+let latestAppConfig: AndroidAppConfig | null = null;
 let usersUnsub: Unsubscribe | null = null;
 let adoptionsUnsub: Unsubscribe | null = null;
 let latestInvites: AdoptionInvite[] = [];
@@ -195,19 +227,23 @@ let addUserControls = new Map<string, HTMLSelectElement>();
 const cooldownUntilByDevice = new Map<string, number>();
 let statusTimer: number | undefined;
 
-type ViewName = "loading" | "auth" | "not-allowlisted" | "dashboard" | "users";
+type ViewName = "loading" | "auth" | "not-allowlisted" | "dashboard" | "device-settings" | "android-app" | "account";
 
 function showView(active: ViewName): void {
   viewLoading.hidden = active !== "loading";
   viewAuth.hidden = active !== "auth";
   viewNotAllowlisted.hidden = active !== "not-allowlisted";
   viewDashboard.hidden = active !== "dashboard";
-  viewUsers.hidden = active !== "users";
+  viewDeviceSettings.hidden = active !== "device-settings";
+  viewAndroidApp.hidden = active !== "android-app";
+  viewAccount.hidden = active !== "account";
 
-  const showNav = active === "dashboard" || active === "users";
+  const showNav =
+    active === "dashboard" || active === "device-settings" || active === "android-app" || active === "account";
   mainNav.hidden = !showNav;
-  navDoors.setAttribute("aria-current", active === "dashboard" ? "page" : "false");
-  navUsers.setAttribute("aria-current", active === "users" ? "page" : "false");
+  navDoors.setAttribute("aria-current", active === "dashboard" || active === "device-settings" ? "page" : "false");
+  navAndroidApp.setAttribute("aria-current", active === "android-app" ? "page" : "false");
+  navAccount.setAttribute("aria-current", active === "account" ? "page" : "false");
 }
 
 function showStatus(message: string, durationMs = 3000): void {
@@ -254,7 +290,7 @@ function detachSelfRequestListener(): void {
     selfRequestUnsub = null;
   }
   latestSelfRequest = null;
-  dashboardPendingRequest.hidden = true;
+  accountPendingRequest.hidden = true;
 }
 
 function detachDirectoryListener(): void {
@@ -304,13 +340,76 @@ function renderSelfRequestBanners(): void {
     requestAccessForm.hidden = true;
     requestPendingSummary.textContent = `Requested ${target} as "${req.displayName || req.email}"${when}.`;
 
-    const showOnDashboard = Boolean(currentAccess && !currentAccess.isAdmin);
-    dashboardPendingRequest.hidden = !showOnDashboard;
-    dashboardPendingSummary.textContent = `Requested ${target}${req.note ? ` — "${req.note}"` : ""}.`;
+    const showOnAccount = Boolean(currentAccess && !currentAccess.isAdmin);
+    accountPendingRequest.hidden = !showOnAccount;
+    accountPendingSummary.textContent = `Requested ${target}${req.note ? ` — "${req.note}"` : ""}.`;
   } else {
     requestPendingBox.hidden = true;
     requestAccessForm.hidden = false;
-    dashboardPendingRequest.hidden = true;
+    accountPendingRequest.hidden = true;
+  }
+}
+
+function detachAppConfigListener(): void {
+  if (appConfigUnsub) {
+    appConfigUnsub();
+    appConfigUnsub = null;
+  }
+  latestAppConfig = null;
+  renderAndroidAppPage();
+}
+
+function renderAndroidAppPage(): void {
+  const cfg = latestAppConfig;
+  const hasUrl = Boolean(cfg?.playStoreUrl);
+  androidAppPlayLink.hidden = !hasUrl;
+  androidAppUnavailable.hidden = hasUrl;
+  if (hasUrl && cfg?.playStoreUrl) {
+    androidAppPlayLink.href = cfg.playStoreUrl;
+  } else {
+    androidAppPlayLink.href = "#";
+  }
+
+  androidAppVersion.hidden = !cfg?.versionName;
+  androidAppVersion.textContent = cfg?.versionName ? `Latest version: ${cfg.versionName}` : "";
+
+  androidAppNotes.hidden = !cfg?.notes;
+  androidAppNotes.textContent = cfg?.notes || "";
+
+  const isAdmin = Boolean(currentAccess?.isAdmin);
+  androidAppAdminSection.hidden = !isAdmin;
+  if (isAdmin && document.activeElement !== cfgPlayUrlInput && document.activeElement !== cfgAppVersionInput && document.activeElement !== cfgAppNotesInput) {
+    cfgPlayUrlInput.value = cfg?.playStoreUrl || "";
+    cfgAppVersionInput.value = cfg?.versionName || "";
+    cfgAppNotesInput.value = cfg?.notes || "";
+  }
+}
+
+function renderAccountProfile(): void {
+  if (!currentUser || !currentAccess) return;
+  const displayName =
+    currentAccess.record.displayName || currentUser.displayName || currentUser.email || currentUser.uid;
+  accountDisplayName.textContent = displayName;
+  accountEmail.textContent = currentUser.email || currentAccess.record.email || "";
+  accountUid.textContent = currentUser.uid;
+
+  accountRolePill.textContent = currentAccess.isAdmin ? "Global Admin" : "Member";
+  accountRolePill.className = `role-pill ${currentAccess.isAdmin ? "role-pill-admin" : "role-pill-member"}`;
+
+  if (currentAccess.isAdmin) {
+    accountAccessSummary.textContent = "Full access to all garage doors, settings, and user management.";
+  } else {
+    const entries = Object.entries(currentAccess.devices);
+    if (entries.length === 0) {
+      accountAccessSummary.textContent = "No doors assigned yet.";
+    } else {
+      const names = entries.map(([id, lvl]) => {
+        const devName = latestDevices.find((d) => d.id === id)?.meta?.name || id;
+        const lvlLabel = DEVICE_ACCESS_LEVELS.find((o) => o.value === lvl)?.label || lvl;
+        return `${devName} (${lvlLabel})`;
+      });
+      accountAccessSummary.textContent = `Door access: ${names.join(", ")}.`;
+    }
   }
 }
 
@@ -363,14 +462,16 @@ function detachManagementListeners(): void {
   latestUsers = [];
   latestRequests = [];
   pendingRequestsBadge.hidden = true;
-  navUsers.hidden = true;
+  accountManagementSection.hidden = true;
 }
 
 function detachAllUserDataListeners(): void {
   detachSelfRequestListener();
   detachDirectoryListener();
   detachDevicesListener();
+  detachAppConfigListener();
   detachManagementListeners();
+  selectedSettingsDeviceId = null;
   btnRequestDoorAccess.hidden = true;
   currentAccess = null;
 }
@@ -396,8 +497,10 @@ function rerenderDevices(): void {
         window.setTimeout(() => rerenderDevices(), COOLDOWN_MS + 100);
       }
     },
-    onConfirmedAction: (deviceId, deviceName, action: Exclude<DeviceAction, "toggle">) => {
-      void handleConfirmedAction(deviceId, deviceName, action);
+    onOpenSettings: (deviceId) => {
+      selectedSettingsDeviceId = deviceId;
+      rerenderDeviceSettings();
+      showView("device-settings");
     },
   }, {
     myUid: currentUser?.uid,
@@ -405,6 +508,29 @@ function rerenderDevices(): void {
     presence: (device, heartbeatOnline) =>
       presenceTracker.presence(device.id, heartbeatOnline, device.pong?.id !== undefined, Date.now()),
   }, latestFirmwareByBoard);
+}
+
+function rerenderDeviceSettings(): void {
+  if (!selectedSettingsDeviceId) return;
+  const device = latestDevices.find((d) => d.id === selectedSettingsDeviceId);
+  if (!device) {
+    selectedSettingsDeviceId = null;
+    showView(activeTab);
+    return;
+  }
+  renderDeviceSettings(settingsContent, settingsDeviceTitle, device, latestFirmwareByBoard, {
+    onUpdateUi: async (deviceId, color, icon) => {
+      try {
+        await updateDeviceUi(deviceId, { color, icon });
+        showStatus("Door appearance saved.");
+      } catch (err) {
+        showStatus(`Failed to save appearance: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    onConfirmedAction: (deviceId, deviceName, action) => {
+      void handleConfirmedAction(deviceId, deviceName, action);
+    },
+  });
 }
 
 /** Looks up the published firmware for boards of devices this user can update; re-renders on change. */
@@ -420,7 +546,10 @@ async function refreshLatestFirmware(): Promise<void> {
       changed = true;
     }
   }
-  if (changed) rerenderDevices();
+  if (changed) {
+    rerenderDevices();
+    if (selectedSettingsDeviceId) rerenderDeviceSettings();
+  }
 }
 
 function refreshAddUserFormOptions(): void {
@@ -623,7 +752,9 @@ async function handleConfirmedAction(
 
 function enterNotAllowlistedState(user: User): void {
   detachDevicesListener();
+  detachAppConfigListener();
   detachManagementListeners();
+  selectedSettingsDeviceId = null;
   btnRequestDoorAccess.hidden = true;
   activeTab = "dashboard";
 
@@ -650,10 +781,18 @@ function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
   btnRequestDoorAccess.hidden = access.isAdmin;
 
   const canManage = canManageAnyUsers(access);
-  navUsers.hidden = !canManage;
-  if (!canManage && activeTab === "users") {
-    activeTab = "dashboard";
-  }
+  accountManagementSection.hidden = !canManage;
+
+  detachAppConfigListener();
+  appConfigUnsub = subscribeAndroidAppConfig({
+    onConfig: (cfg) => {
+      latestAppConfig = cfg;
+      renderAndroidAppPage();
+    },
+    onError: (msg) => showStatus(msg, 6000),
+  });
+  renderAndroidAppPage();
+  renderAccountProfile();
 
   detachDevicesListener();
   devicesUnsub = subscribeDevicesForAccess(access, {
@@ -667,8 +806,10 @@ function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
           latestDirectory
         ).catch(() => {});
       }
-      showView(activeTab);
+      showView(selectedSettingsDeviceId ? "device-settings" : activeTab);
       rerenderDevices();
+      if (selectedSettingsDeviceId) rerenderDeviceSettings();
+      renderAccountProfile();
       pingDueDevices();
       void refreshLatestFirmware();
       renderSelfRequestBanners();
@@ -687,7 +828,7 @@ function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
 
   detachManagementListeners();
   if (canManage) {
-    navUsers.hidden = false;
+    accountManagementSection.hidden = false;
     usersUnsub = subscribeAllUsers({
       onUsers: (users) => {
         latestUsers = users;
@@ -944,16 +1085,54 @@ function startAccessSync(user: User): void {
 // Primary navigation handlers
 navDoors.addEventListener("click", () => {
   if (!currentAccess) return;
+  selectedSettingsDeviceId = null;
   activeTab = "dashboard";
   showView("dashboard");
 });
 
-navUsers.addEventListener("click", () => {
-  if (!currentAccess || !canManageAnyUsers(currentAccess)) return;
-  activeTab = "users";
-  showView("users");
-  refreshAddUserFormOptions();
-  rerenderUsersView();
+navAndroidApp.addEventListener("click", () => {
+  if (!currentAccess) return;
+  selectedSettingsDeviceId = null;
+  activeTab = "android-app";
+  renderAndroidAppPage();
+  showView("android-app");
+});
+
+navAccount.addEventListener("click", () => {
+  if (!currentAccess) return;
+  selectedSettingsDeviceId = null;
+  activeTab = "account";
+  renderAccountProfile();
+  showView("account");
+  if (canManageAnyUsers(currentAccess)) {
+    refreshAddUserFormOptions();
+    rerenderUsersView();
+  }
+});
+
+btnSettingsBack.addEventListener("click", () => {
+  selectedSettingsDeviceId = null;
+  activeTab = "dashboard";
+  showView("dashboard");
+});
+
+androidAppConfigForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentAccess?.isAdmin) return;
+  clearInlineError(cfgAppErrorEl);
+  btnSaveAppConfig.disabled = true;
+  try {
+    await saveAndroidAppConfig({
+      playStoreUrl: cfgPlayUrlInput.value,
+      versionName: cfgAppVersionInput.value,
+      notes: cfgAppNotesInput.value,
+    });
+    showStatus("Play Store link saved.");
+  } catch (err) {
+    showInlineError(cfgAppErrorEl, err instanceof Error ? err.message : "Failed to save Play Store link.");
+  } finally {
+    btnSaveAppConfig.disabled = false;
+  }
 });
 
 // Accessible password visibility toggle
@@ -1018,11 +1197,19 @@ btnGoogleSignIn.addEventListener("click", async () => {
   }
 });
 
-btnSignOut.addEventListener("click", async () => {
+async function handleSignOut(): Promise<void> {
   detachSelfAccessListener();
   detachAllUserDataListeners();
   await logout();
   showStatus("Signed out.");
+}
+
+btnSignOut.addEventListener("click", () => {
+  void handleSignOut();
+});
+
+btnAllowlistSignOut.addEventListener("click", () => {
+  void handleSignOut();
 });
 
 // Request access handlers
@@ -1081,8 +1268,8 @@ btnCancelRequest.addEventListener("click", () => {
   void handleCancelOwnRequest(btnCancelRequest);
 });
 
-btnDashboardCancelRequest.addEventListener("click", () => {
-  void handleCancelOwnRequest(btnDashboardCancelRequest);
+btnAccountCancelRequest.addEventListener("click", () => {
+  void handleCancelOwnRequest(btnAccountCancelRequest);
 });
 
 btnRequestDoorAccess.addEventListener("click", () => {
@@ -1125,13 +1312,16 @@ memberRequestForm.addEventListener("submit", async (event) => {
   }
 });
 
-btnCopyUid.addEventListener("click", () => {
+function copyCurrentUid(): void {
   if (!currentUser) return;
   void navigator.clipboard
     .writeText(currentUser.uid)
     .then(() => showStatus("Copied UID to clipboard."))
     .catch(() => showStatus("Could not access clipboard."));
-});
+}
+
+btnCopyUid.addEventListener("click", copyCurrentUid);
+btnAccountCopyUid.addEventListener("click", copyCurrentUid);
 
 btnRetryAccess.addEventListener("click", () => {
   if (currentUser) {
@@ -1222,56 +1412,6 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") pingDueDevices();
 });
 
-interface AndroidApkManifest {
-  versionName: string;
-  url: string;
-  size?: number;
-  builtAtUtc?: string;
-}
-
-// APKs are GitHub release assets (Firebase Hosting on the Spark plan refuses .apk files).
-const APK_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/[\w.-]+\/[\w.-]+\.apk$/;
-
-let androidApkManifest: Promise<AndroidApkManifest | null> | null = null;
-
-// scripts/release-android.sh publishes /apk/latest.json. The button stays hidden until a signed-in
-// user is shown and a release actually exists.
-function fetchAndroidApkManifest(): Promise<AndroidApkManifest | null> {
-  androidApkManifest ??= fetch("/apk/latest.json", { cache: "no-store" })
-    .then(async (res) => {
-      if (!res.ok) return null;
-      const data = (await res.json()) as Partial<AndroidApkManifest>;
-      if (typeof data.url !== "string" || !APK_URL.test(data.url)) return null;
-      return {
-        versionName: String(data.versionName ?? ""),
-        url: data.url,
-        size: typeof data.size === "number" && data.size > 0 ? data.size : undefined,
-        builtAtUtc: typeof data.builtAtUtc === "string" ? data.builtAtUtc : undefined,
-      };
-    })
-    .catch(() => null);
-  return androidApkManifest;
-}
-
-async function showAndroidApkLink(): Promise<void> {
-  const manifest = await fetchAndroidApkManifest();
-  if (!manifest || !currentUser) return;
-  androidApkLink.href = manifest.url;
-  androidApkLink.title = manifest.versionName
-    ? `Download the Android app (v${manifest.versionName})`
-    : "Download the Android app";
-  androidApkLink.hidden = false;
-
-  const meta: string[] = [];
-  if (manifest.versionName) meta.push(`Version ${manifest.versionName}`);
-  if (manifest.size) meta.push(`${(manifest.size / (1024 * 1024)).toFixed(1)} MB`);
-  const built = manifest.builtAtUtc ? new Date(manifest.builtAtUtc) : null;
-  if (built && !Number.isNaN(built.getTime())) meta.push(`released ${built.toLocaleDateString()}`);
-  androidDownloadMeta.textContent = meta.join(" · ");
-  androidDownloadLink.href = manifest.url;
-  androidDownloadCard.hidden = false;
-}
-
 // Web build stamp (vite.config.ts), so you can tell which deploy a browser is running.
 function showBuildInfo(): void {
   const el = document.getElementById("build-info");
@@ -1290,17 +1430,10 @@ subscribeAuth((user) => {
   if (!user) {
     detachSelfAccessListener();
     detachAllUserDataListeners();
-    userBar.hidden = true;
-    androidApkLink.hidden = true;
-    androidDownloadCard.hidden = true;
     mainNav.hidden = true;
-    userEmailEl.textContent = "";
     showView("auth");
     return;
   }
 
-  userBar.hidden = false;
-  userEmailEl.textContent = user.email || user.displayName || user.uid;
-  void showAndroidApkLink();
   startAccessSync(user);
 });

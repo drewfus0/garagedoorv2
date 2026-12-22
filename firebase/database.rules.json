@@ -7,7 +7,28 @@
       ".read": false,
       ".write": false,
 
-      "devices": {
+      "appConfig": {
+      ".read": false,
+      ".write": false,
+      "android": {
+        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).hasChildren(['role']))",
+        ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+        "playStoreUrl": {
+          ".validate": "newData.isString() && newData.val().length <= 512 && newData.val().matches(/^https:\\/\\/play\\.google\\.com\\/.+/)"
+        },
+        "versionName": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "notes": {
+          ".validate": "newData.isString() && newData.val().length <= 500"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+
+    "devices": {
         ".read": false,
         ".write": false,
         "$deviceUid": {
@@ -48,7 +69,28 @@
             ".validate": "newData.isString() && newData.val().length <= 128"
           },
 
-          "devices": {
+          "appConfig": {
+      ".read": false,
+      ".write": false,
+      "android": {
+        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).hasChildren(['role']))",
+        ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+        "playStoreUrl": {
+          ".validate": "newData.isString() && newData.val().length <= 512 && newData.val().matches(/^https:\\/\\/play\\.google\\.com\\/.+/)"
+        },
+        "versionName": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "notes": {
+          ".validate": "newData.isString() && newData.val().length <= 500"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+
+    "devices": {
             "$deviceId": {
               ".read": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
               ".write": "auth != null && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users' && root.child('accessControl/users').child($uid).val() !== true && root.child('accessControl/users').child($uid).child('role').val() !== 'admin' && (newData.val() === 'manage_users' || !newData.parent().parent().parent().parent().child('managers').child($uid).child($deviceId).exists())))",
@@ -137,6 +179,27 @@
         },
         "requestedAtMs": {
           ".validate": "newData.val() === now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+
+    "appConfig": {
+      ".read": false,
+      ".write": false,
+      "android": {
+        ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).hasChildren(['role']))",
+        ".write": "auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin')",
+        "playStoreUrl": {
+          ".validate": "newData.isString() && newData.val().length <= 512 && newData.val().matches(/^https:\\/\\/play\\.google\\.com\\/.+/)"
+        },
+        "versionName": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "notes": {
+          ".validate": "newData.isString() && newData.val().length <= 500"
         },
         "$other": {
           ".validate": false
@@ -251,6 +314,20 @@
             ".read": "auth != null && auth.uid === $uid",
             ".write": "auth != null && root.child('accessControl/devices').child(auth.uid).val() === $deviceId",
             ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{64}$/)"
+          }
+        },
+
+        "ui": {
+          ".read": "auth != null && (root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'toggle' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
+          ".write": "auth != null && ((root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).child('role').val() === 'admin') || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'ota_reboot' || root.child('accessControl/users').child(auth.uid).child('devices').child($deviceId).val() === 'manage_users')",
+          "color": {
+            ".validate": "newData.isString() && (newData.val() === 'blue' || newData.val() === 'teal' || newData.val() === 'green' || newData.val() === 'amber' || newData.val() === 'orange' || newData.val() === 'red' || newData.val() === 'purple' || newData.val() === 'pink' || newData.val() === 'slate')"
+          },
+          "icon": {
+            ".validate": "newData.isString() && (newData.val() === 'garage' || newData.val() === 'car' || newData.val() === 'home' || newData.val() === 'warehouse' || newData.val() === 'workshop' || newData.val() === 'gate' || newData.val() === 'bike' || newData.val() === 'key')"
+          },
+          "$other": {
+            ".validate": false
           }
         },
 

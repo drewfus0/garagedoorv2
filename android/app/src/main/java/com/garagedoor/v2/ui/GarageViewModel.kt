@@ -15,6 +15,9 @@ import com.garagedoor.v2.data.DeviceAccessLevel
 import com.garagedoor.v2.data.DeviceAction
 import com.garagedoor.v2.data.DeviceDirectoryEntry
 import com.garagedoor.v2.data.DevicePresence
+import com.garagedoor.v2.data.DoorColor
+import com.garagedoor.v2.data.DoorIcon
+import com.garagedoor.v2.data.DoorUi
 import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.data.AccessChange
 import com.garagedoor.v2.data.SelfAccessState
@@ -46,9 +49,15 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class MainTab {
+    DOORS,
+    ACCOUNT
+}
+
 data class GarageUiState(
     val user: FirebaseUser? = null,
     val offlineLanMode: Boolean = false,
+    val activeTab: MainTab = MainTab.DOORS,
     val selfAccess: SelfAccessState = SelfAccessState.Loading,
     val ownPendingRequest: AccessRequestRecord? = null,
     val deviceDirectory: List<DeviceDirectoryEntry> = emptyList(),
@@ -112,6 +121,7 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                         user = user,
                         authError = null,
                         offlineLanMode = if (user != null) false else it.offlineLanMode,
+                        activeTab = if (user == null) MainTab.DOORS else it.activeTab,
                         showUserManagement = if (user == null) false else it.showUserManagement,
                         showAddDevice = if (user == null) false else it.showAddDevice
                     )
@@ -839,6 +849,22 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                 is LocalCallResult.Error -> _uiState.update { it.copy(statusMessage = res.message) }
                 is LocalCallResult.Cooldown -> Unit
             }
+            _uiState.update { it.copy(isConfigBusy = false) }
+        }
+    }
+
+    fun selectTab(tab: MainTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun updateDeviceUi(device: GarageDevice, color: DoorColor, icon: DoorIcon) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isConfigBusy = true) }
+            val res = firebaseSource.updateDeviceUi(device.id, DoorUi(color = color, icon = icon))
+            res.fold(
+                onSuccess = { _uiState.update { it.copy(statusMessage = "Saved door appearance") } },
+                onFailure = { e -> _uiState.update { it.copy(statusMessage = e.message ?: "Failed to save appearance") } }
+            )
             _uiState.update { it.copy(isConfigBusy = false) }
         }
     }

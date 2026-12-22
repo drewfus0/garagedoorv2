@@ -8,12 +8,15 @@ import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.model.Action
+import androidx.car.app.model.CarColor
+import androidx.car.app.model.CarIcon
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.validation.HostValidator
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.garagedoor.v2.BuildConfig
@@ -23,6 +26,7 @@ import com.garagedoor.v2.data.ControlRoute
 import com.garagedoor.v2.data.DoorState
 import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.data.ToggleOutcome
+import com.garagedoor.v2.ui.drawableRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,11 +136,23 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
                 DoorState.CLOSED -> "CLOSED"
                 DoorState.UNKNOWN -> "UNKNOWN"
             }
-            val routeLabel = if (device.canUseLan) "LAN Direct" else "Cloud"
+            val online = device.canUseLan || device.isOnline()
+            val statusLine = if (online) {
+                val routeLabel = if (device.canUseLan) "Local" else "Cloud"
+                "$stateLabel · $routeLabel"
+            } else {
+                "Offline · Last: $stateLabel"
+            }
             val canToggle = device.accessLevel.canToggle
+            val tint = CarColor.createCustom(device.ui.color.lightArgb, device.ui.color.darkArgb)
+            val carIcon = CarIcon.Builder(
+                IconCompat.createWithResource(carContext, device.ui.icon.drawableRes())
+            ).setTint(tint).build()
+
             val rowBuilder = Row.Builder()
                 .setTitle(device.name)
-                .addText("$stateLabel • $routeLabel" + if (canToggle) "" else " • View only")
+                .setImage(carIcon, Row.IMAGE_TYPE_ICON)
+                .addText(statusLine + if (canToggle) "" else " · View only")
             if (canToggle) {
                 rowBuilder.setOnClickListener { triggerToggle(device) }
             }
@@ -144,7 +160,7 @@ class GarageCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifec
         }
 
         return ListTemplate.Builder()
-            .setTitle("Garage Doors")
+            .setTitle("Doors")
             .setHeaderAction(Action.APP_ICON)
             .setSingleList(listBuilder.build())
             .build()

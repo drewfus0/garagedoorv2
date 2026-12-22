@@ -1,21 +1,31 @@
 package com.garagedoor.v2.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,6 +37,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,18 +48,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.garagedoor.v2.data.DeviceAction
+import com.garagedoor.v2.data.DoorColor
+import com.garagedoor.v2.data.DoorIcon
 import com.garagedoor.v2.data.GarageDevice
 import com.garagedoor.v2.local.SavedWifiNetworkDto
 import com.garagedoor.v2.local.ScannedWifiNetworkDto
+import com.garagedoor.v2.update.FirmwareVersions
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DeviceConfigScreen(
     device: GarageDevice,
     savedNetworks: List<SavedWifiNetworkDto>,
     scannedNetworks: List<ScannedWifiNetworkDto>,
+    latestFirmwareByBoard: Map<String, String?>,
+    offlineLanMode: Boolean,
+    allowCloudActions: Boolean,
     isBusy: Boolean,
     isApRecoveryConnected: Boolean,
     apUsesSystemDialog: Boolean,
@@ -61,10 +84,21 @@ fun DeviceConfigScreen(
     onScanWifi: () -> Unit,
     onSaveWifi: (String, String, Boolean) -> Unit,
     onDeleteWifi: (String) -> Unit,
-    onUpdateDevice: (String, Boolean) -> Unit
+    onUpdateDevice: (String, Boolean) -> Unit,
+    onUpdateUi: (DoorColor, DoorIcon) -> Unit,
+    onCloudAction: (DeviceAction) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val canConfigure = (device.lanEndpoint != null || isApRecoveryConnected) && device.lanCredential != null
+    val canEditAppearance = !offlineLanMode && allowCloudActions && device.accessLevel.canOtaReboot
+    val canOtaReboot = offlineLanMode || device.accessLevel.canOtaReboot
+    val firmwareUpdate = if (canOtaReboot) {
+        FirmwareVersions.availableUpdate(
+            device.firmwareVersion,
+            latestFirmwareByBoard[device.board ?: FirmwareVersions.DEFAULT_OTA_BOARD]
+        )
+    } else null
+    var pendingConfirm by remember { mutableStateOf<DeviceAction?>(null) }
     var nameInput by rememberSaveable(device.id) { mutableStateOf(device.name) }
     var nameDirty by rememberSaveable(device.id) { mutableStateOf(false) }
     var sensorInverted by rememberSaveable(device.id) { mutableStateOf(device.sensorInverted) }
@@ -72,6 +106,44 @@ fun DeviceConfigScreen(
     var ssidInput by rememberSaveable { mutableStateOf("") }
     var wifiPasswordInput by rememberSaveable { mutableStateOf("") }
     var apPasswordInput by rememberSaveable(device.id) { mutableStateOf("") }
+
+    pendingConfirm?.let { action ->
+        val (title, message, confirmLabel) = when (action) {
+            DeviceAction.OTA_UPDATE -> Triple(
+                if (firmwareUpdate != null) "Update ${device.name} to v$firmwareUpdate?" else "Check OTA Update?",
+                "The controller downloads a newer firmware image over HTTPS and installs it only if its SHA-256 and release signature are valid.",
+                if (firmwareUpdate != null) "Update" else "Check & Update"
+            )
+            DeviceAction.LAN_RECHECK -> Triple(
+                "Re-check LAN keys on ${device.name}?",
+                "The controller checks every user's LAN key against their current access now, revoking or downgrading any that changed.",
+                "Re-check"
+            )
+            else -> Triple(
+                "Reboot ${device.name}?",
+                "The controller will restart cleanly with the garage relay de-energized.",
+                "Reboot"
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { pendingConfirm = null },
+            title = { Text(title) },
+            text = { Text(message) },
+            confirmButton = {
+                Button(onClick = {
+                    pendingConfirm = null
+                    onCloudAction(action)
+                }) {
+                    Text(confirmLabel)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     LaunchedEffect(device.id, device.name) {
         if (!nameDirty) {
@@ -116,10 +188,167 @@ fun DeviceConfigScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
+            // Appearance card (Color & Icon, synced via RTDB)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                    if (!canEditAppearance) {
+                        Text(
+                            text = if (offlineLanMode) {
+                                "Connect to cloud to change door color and icon."
+                            } else {
+                                "Ask an admin or device manager to change this door's color or icon."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text("Color", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        for (color in DoorColor.entries) {
+                            val selected = device.ui.color == color
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(color.lightArgb))
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .semantics { contentDescription = color.label }
+                                    .clickable(enabled = canEditAppearance && !isBusy) {
+                                        if (!selected) onUpdateUi(color, device.ui.icon)
+                                    }
+                            )
+                        }
+                    }
+
+                    Text("Icon", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (icon in DoorIcon.entries) {
+                            val selected = device.ui.icon == icon
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) onUpdateUi(device.ui.color, icon)
+                                },
+                                enabled = canEditAppearance && !isBusy,
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(icon.drawableRes()),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                label = { Text(icon.label) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Maintenance actions (OTA, Reboot, Re-check LAN Keys)
+            val showOta = canOtaReboot && (device.canUseLan || allowCloudActions)
+            val showReboot = showOta && allowCloudActions
+            val showRecheck = allowCloudActions && device.accessLevel.canManageUsers
+            if (showOta || showRecheck) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Maintenance", style = MaterialTheme.typography.titleMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (showOta) {
+                                if (firmwareUpdate != null) {
+                                    Button(
+                                        onClick = { pendingConfirm = DeviceAction.OTA_UPDATE },
+                                        enabled = !isBusy
+                                    ) {
+                                        Text("Update to v$firmwareUpdate")
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { pendingConfirm = DeviceAction.OTA_UPDATE },
+                                        enabled = !isBusy
+                                    ) {
+                                        Text("Check OTA")
+                                    }
+                                }
+                            }
+                            if (showReboot) {
+                                OutlinedButton(
+                                    onClick = { pendingConfirm = DeviceAction.REBOOT },
+                                    enabled = !isBusy
+                                ) {
+                                    Text("Reboot")
+                                }
+                            }
+                            if (showRecheck) {
+                                OutlinedButton(
+                                    onClick = { pendingConfirm = DeviceAction.LAN_RECHECK },
+                                    enabled = !isBusy
+                                ) {
+                                    Text("Re-check LAN Keys")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Device Info / Diagnostics card (moved off dashboard)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Device Info", style = MaterialTheme.typography.titleMedium)
+                    Text("Device ID: ${device.id}", style = MaterialTheme.typography.bodySmall)
+                    val fwText = (device.firmwareVersion?.let { "v$it" } ?: "—") +
+                        (firmwareUpdate?.let { " (v$it available)" } ?: "")
+                    Text(
+                        text = "Firmware: $fwText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (firmwareUpdate != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text("Local IP: ${device.ip ?: "—"}", style = MaterialTheme.typography.bodySmall)
+                    val wifiLabel = when {
+                        !device.ssid.isNullOrBlank() && device.rssi != null -> "${device.ssid} (${device.rssi} dBm)"
+                        !device.ssid.isNullOrBlank() -> device.ssid
+                        device.rssi != null -> "${device.rssi} dBm"
+                        else -> "—"
+                    }
+                    Text("WiFi: $wifiLabel", style = MaterialTheme.typography.bodySmall)
+                    device.lastAckStatus?.let { ack ->
+                        Text("Last ack: $ack", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
             // LAN access card: requests are signed with this user's own key, issued by the device
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Local LAN Authentication", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Local LAN Authentication", style = MaterialTheme.typography.titleMedium)
+                        StatusPill(
+                            label = if (device.lanUserKey.isNullOrBlank()) "No Key" else "Key Active",
+                            active = !device.lanUserKey.isNullOrBlank(),
+                            activeBg = StatusPalette.localBg(),
+                            activeFg = StatusPalette.localFg()
+                        )
+                    }
                     Text(
                         text = when {
                             isApRecoveryConnected ->

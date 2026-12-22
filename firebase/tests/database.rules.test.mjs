@@ -1182,3 +1182,77 @@ describe("Self-registering adoption (invites and pending records)", () => {
     }
   });
 });
+
+describe("Door UI metadata (/devices/$id/ui)", () => {
+  it("admins, ota_reboot, and manage_users can set valid color/icon; toggle-only and unauthorized cannot", async () => {
+    for (const uid of [USER_UID, STRUCTURED_ADMIN_UID, OTA_MEMBER_UID, MANAGER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertSucceeds(set(ref(db, `/devices/${DEVICE_A_ID}/ui`), { color: "teal", icon: "workshop" }));
+    }
+
+    const toggleDb = testEnv.authenticatedContext(TOGGLE_MEMBER_UID).database();
+    await assertSucceeds(get(ref(toggleDb, `/devices/${DEVICE_A_ID}/ui`)));
+    await assertFails(set(ref(toggleDb, `/devices/${DEVICE_A_ID}/ui`), { color: "red", icon: "car" }));
+    await assertFails(get(ref(toggleDb, `/devices/${DEVICE_B_ID}/ui`)));
+
+    const unauthDb = testEnv.authenticatedContext(UNAUTHORIZED_UID).database();
+    await assertFails(get(ref(unauthDb, `/devices/${DEVICE_A_ID}/ui`)));
+    await assertFails(set(ref(unauthDb, `/devices/${DEVICE_A_ID}/ui`), { color: "blue", icon: "garage" }));
+
+    // Device A manager cannot edit Device B UI
+    const managerDb = testEnv.authenticatedContext(MANAGER_UID).database();
+    await assertFails(set(ref(managerDb, `/devices/${DEVICE_B_ID}/ui`), { color: "blue", icon: "garage" }));
+  });
+
+  it("rejects unknown colors, icons, or extra fields", async () => {
+    const adminDb = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertFails(set(ref(adminDb, `/devices/${DEVICE_A_ID}/ui`), { color: "neon", icon: "garage" }));
+    await assertFails(set(ref(adminDb, `/devices/${DEVICE_A_ID}/ui`), { color: "blue", icon: "rocket" }));
+    await assertFails(set(ref(adminDb, `/devices/${DEVICE_A_ID}/ui`), { color: "blue", icon: "garage", extra: true }));
+  });
+});
+
+describe("Gated Android app config (/appConfig/android)", () => {
+  const VALID_CONFIG = {
+    playStoreUrl: "https://play.google.com/apps/testing/com.garagedoor.v2",
+    versionName: "2.1.0",
+    notes: "Closed testing track for approved users.",
+  };
+
+  it("only admins can write valid Play Store config; accepted users can read; unauthenticated and unapproved cannot", async () => {
+    const adminDb = testEnv.authenticatedContext(STRUCTURED_ADMIN_UID).database();
+    await assertSucceeds(set(ref(adminDb, "/appConfig/android"), VALID_CONFIG));
+
+    // Legacy admin, structured admin, toggle member, ota member, and manager can all read
+    for (const uid of [USER_UID, STRUCTURED_ADMIN_UID, TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertSucceeds(get(ref(db, "/appConfig/android")));
+    }
+
+    // Non-admins cannot write
+    for (const uid of [TOGGLE_MEMBER_UID, OTA_MEMBER_UID, MANAGER_UID, UNAUTHORIZED_UID, DEVICE_A_UID]) {
+      const db = testEnv.authenticatedContext(uid).database();
+      await assertFails(set(ref(db, "/appConfig/android"), VALID_CONFIG));
+    }
+
+    // Unauthenticated, unapproved, and device accounts cannot read
+    await assertFails(get(ref(testEnv.unauthenticatedContext().database(), "/appConfig/android")));
+    await assertFails(get(ref(testEnv.authenticatedContext(UNAUTHORIZED_UID).database(), "/appConfig/android")));
+    await assertFails(get(ref(testEnv.authenticatedContext(DEVICE_A_UID).database(), "/appConfig/android")));
+  });
+
+  it("rejects non-Play-Store URLs and unknown fields", async () => {
+    const adminDb = testEnv.authenticatedContext(USER_UID).database();
+    await assertFails(
+      set(ref(adminDb, "/appConfig/android"), {
+        playStoreUrl: "https://evil.example.com/app.apk",
+      })
+    );
+    await assertFails(
+      set(ref(adminDb, "/appConfig/android"), {
+        ...VALID_CONFIG,
+        apkUrl: "https://github.com/example/repo/releases/download/v1/app.apk",
+      })
+    );
+  });
+});
