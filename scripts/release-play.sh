@@ -12,15 +12,19 @@ set -euo pipefail
 # Usage:
 #   ./scripts/release-play.sh [--bump [patch|minor|major|X.Y.Z|--code-only]]
 #                             [--track internal|alpha|beta|production]
+#                             [--project <firebase-project-id>] [--no-rtdb]
 #                             [--dry-run] [--allow-dirty]
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ANDROID_DIR="${ROOT_DIR}/android"
 GRADLE_FILE="${ANDROID_DIR}/app/build.gradle.kts"
 GRADLE_REL="android/app/build.gradle.kts"
+FIREBASE_TOOLS="firebase-tools@16.0.0"
 
 BUMP=""
 TRACK="internal"
+PROJECT_ID="rainbowgarage-v2"
+UPDATE_RTDB=true
 DRY_RUN=false
 ALLOW_DIRTY=false
 
@@ -30,6 +34,8 @@ while [[ $# -gt 0 ]]; do
       BUMP="patch"; shift
       if [[ $# -gt 0 && ("$1" == "--code-only" || "$1" != --*) ]]; then BUMP="$1"; shift; fi ;;
     --track) TRACK="$2"; shift 2 ;;
+    --project) PROJECT_ID="$2"; shift 2 ;;
+    --no-rtdb) UPDATE_RTDB=false; shift ;;
     --dry-run) DRY_RUN=true; shift ;;
     --allow-dirty) ALLOW_DIRTY=true; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -83,6 +89,13 @@ if [[ "$DRY_RUN" == "true" ]]; then
 else
   echo "==> Testing, linting, and publishing v${VERSION_NAME} (${VERSION_CODE}) to Play track '${TRACK}'..."
   (cd "$ANDROID_DIR" && ./gradlew :app:testReleaseUnitTest :app:lintRelease :app:publishPlayBundle "-PplayTrack=${TRACK}" --no-daemon)
+  if [[ "$UPDATE_RTDB" == "true" ]]; then
+    echo "==> Updating /appConfig/android/versionName to '${VERSION_NAME}' in Firebase project '${PROJECT_ID}'..."
+    if ! npx -y "$FIREBASE_TOOLS" database:set /appConfig/android/versionName \
+      --data "\"${VERSION_NAME}\"" --project "$PROJECT_ID" --force --non-interactive; then
+      echo "WARNING: Play publish succeeded, but updating /appConfig/android/versionName failed." >&2
+    fi
+  fi
   if [[ -n "$BUMP" ]]; then
     echo "==> Committing and pushing version bump..."
     git -C "$ROOT_DIR" commit -q -m "chore(android): release v${VERSION_NAME} (code ${VERSION_CODE}) to Play ${TRACK}" -- "$GRADLE_REL"

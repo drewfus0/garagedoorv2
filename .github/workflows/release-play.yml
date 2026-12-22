@@ -102,6 +102,20 @@ jobs:
           path: android/app/build/outputs/bundle/play/app-play.aab
           retention-days: 14
 
+      - name: Update latest version in Firebase RTDB (optional)
+        if: "!inputs.dry_run"
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${FIREBASE_TOKEN:-}" ]]; then
+            echo "FIREBASE_TOKEN secret not set; skipping /appConfig/android/versionName update."
+            exit 0
+          fi
+          npx -y firebase-tools@16.0.0 database:set /appConfig/android/versionName \
+            --data "\"${{ steps.version.outputs.name }}\"" \
+            --project rainbowgarage-v2 --force --non-interactive
+
       - name: Commit and push version bump
         if: inputs.bump != 'none' && !inputs.dry_run
         run: |
