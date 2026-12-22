@@ -191,8 +191,11 @@ const confirmSubmitBtn = requireEl<HTMLButtonElement>("confirm-submit-btn");
 
 let currentUser: User | null = null;
 let currentAccess: CurrentUserAccess | null = null;
-let activeTab: "dashboard" | "android-app" | "account" = "dashboard";
+type MainTab = "dashboard" | "android-app" | "account";
+let activeTab: MainTab = "dashboard";
 let selectedSettingsDeviceId: string | null = null;
+/** True once the user navigates in-app via pushState, so "← Doors" can pop history instead of stacking duplicates. */
+let navigatedInApp = false;
 
 let selfAccessUnsub: Unsubscribe | null = null;
 let selfRequestUnsub: Unsubscribe | null = null;
@@ -228,6 +231,78 @@ const cooldownUntilByDevice = new Map<string, number>();
 let statusTimer: number | undefined;
 
 type ViewName = "loading" | "auth" | "not-allowlisted" | "dashboard" | "device-settings" | "android-app" | "account";
+
+function parseRouteHash(hash: string): { tab: MainTab; settingsDeviceId: string | null } {
+  const clean = hash.replace(/^#\/?/, "").trim();
+  const settingsMatch = /^doors\/([^/]+)\/settings$/.exec(clean);
+  if (settingsMatch) {
+    return { tab: "dashboard", settingsDeviceId: decodeURIComponent(settingsMatch[1]) };
+  }
+  if (clean === "android-app") {
+    return { tab: "android-app", settingsDeviceId: null };
+  }
+  if (clean === "account") {
+    return { tab: "account", settingsDeviceId: null };
+  }
+  return { tab: "dashboard", settingsDeviceId: null };
+}
+
+function buildRouteHash(tab: MainTab, settingsDeviceId: string | null): string {
+  if (settingsDeviceId) {
+    return `#doors/${encodeURIComponent(settingsDeviceId)}/settings`;
+  }
+  if (tab === "android-app") return "#android-app";
+  if (tab === "account") return "#account";
+  return "#doors";
+}
+
+function applyRoute(
+  tab: MainTab,
+  settingsDeviceId: string | null,
+  historyMode: "push" | "replace" | "none"
+): void {
+  activeTab = tab;
+  selectedSettingsDeviceId = settingsDeviceId;
+
+  const targetHash = buildRouteHash(tab, settingsDeviceId);
+  if (historyMode === "push" && window.location.hash !== targetHash) {
+    window.history.pushState(null, "", targetHash);
+    navigatedInApp = true;
+  } else if (historyMode === "replace" && window.location.hash !== targetHash) {
+    window.history.replaceState(null, "", targetHash);
+  }
+
+  if (settingsDeviceId) {
+    if (latestDevices.some((d) => d.id === settingsDeviceId)) {
+      rerenderDeviceSettings();
+      showView("device-settings");
+      return;
+    }
+    // Wait for devices to load if still empty; otherwise fall back to Doors.
+    if (latestDevices.length > 0) {
+      selectedSettingsDeviceId = null;
+      window.history.replaceState(null, "", "#doors");
+      showView("dashboard");
+      return;
+    }
+    showView("device-settings");
+    return;
+  }
+
+  if (tab === "android-app") {
+    renderAndroidAppPage();
+    showView("android-app");
+  } else if (tab === "account") {
+    renderAccountProfile();
+    showView("account");
+    if (currentAccess && canManageAnyUsers(currentAccess)) {
+      refreshAddUserFormOptions();
+      rerenderUsersView();
+    }
+  } else {
+    showView("dashboard");
+  }
+}
 
 function showView(active: ViewName): void {
   viewLoading.hidden = active !== "loading";
@@ -498,9 +573,7 @@ function rerenderDevices(): void {
       }
     },
     onOpenSettings: (deviceId) => {
-      selectedSettingsDeviceId = deviceId;
-      rerenderDeviceSettings();
-      showView("device-settings");
+      applyRoute("dashboard", deviceId, "push");
     },
   }, {
     myUid: currentUser?.uid,
@@ -514,8 +587,7 @@ function rerenderDeviceSettings(): void {
   if (!selectedSettingsDeviceId) return;
   const device = latestDevices.find((d) => d.id === selectedSettingsDeviceId);
   if (!device) {
-    selectedSettingsDeviceId = null;
-    showView(activeTab);
+    applyRoute(activeTab, null, "replace");
     return;
   }
   renderDeviceSettings(settingsContent, settingsDeviceTitle, device, latestFirmwareByBoard, {
@@ -779,6 +851,14 @@ function enterNotAllowlistedState(user: User): void {
 function enterAuthorizedState(user: User, access: CurrentUserAccess): void {
   currentAccess = access;
   btnRequestDoorAccess.hidden = access.isAdmin;
+
+  const initialRoute = parseRouteHash(window.location.hash);
+  activeTab = initialRoute.tab;
+  selectedSettingsDeviceId = initialRoute.settingsDeviceId;
+  const canonicalHash = buildRouteHash(activeTab, selectedSettingsDeviceId);
+  if (window.location.hash !== canonicalHash) {
+    window.history.replaceState(null, "", canonicalHash);
+  }
 
   const canManage = canManageAnyUsers(access);
   accountManagementSection.hidden = !canManage;
@@ -1085,36 +1165,36 @@ function startAccessSync(user: User): void {
 // Primary navigation handlers
 navDoors.addEventListener("click", () => {
   if (!currentAccess) return;
-  selectedSettingsDeviceId = null;
-  activeTab = "dashboard";
-  showView("dashboard");
+  applyRoute("dashboard", null, "push");
 });
 
 navAndroidApp.addEventListener("click", () => {
   if (!currentAccess) return;
-  selectedSettingsDeviceId = null;
-  activeTab = "android-app";
-  renderAndroidAppPage();
-  showView("android-app");
+  applyRoute("android-app", null, "push");
 });
 
 navAccount.addEventListener("click", () => {
   if (!currentAccess) return;
-  selectedSettingsDeviceId = null;
-  activeTab = "account";
-  renderAccountProfile();
-  showView("account");
-  if (canManageAnyUsers(currentAccess)) {
-    refreshAddUserFormOptions();
-    rerenderUsersView();
-  }
+  applyRoute("account", null, "push");
 });
 
 btnSettingsBack.addEventListener("click", () => {
-  selectedSettingsDeviceId = null;
-  activeTab = "dashboard";
-  showView("dashboard");
+  if (!currentAccess) return;
+  if (navigatedInApp && window.history.length > 1) {
+    window.history.back();
+  } else {
+    applyRoute("dashboard", null, "replace");
+  }
 });
+
+function syncViewFromLocation(): void {
+  if (!currentAccess) return;
+  const route = parseRouteHash(window.location.hash);
+  applyRoute(route.tab, route.settingsDeviceId, "none");
+}
+
+window.addEventListener("popstate", syncViewFromLocation);
+window.addEventListener("hashchange", syncViewFromLocation);
 
 androidAppConfigForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1200,6 +1280,10 @@ btnGoogleSignIn.addEventListener("click", async () => {
 async function handleSignOut(): Promise<void> {
   detachSelfAccessListener();
   detachAllUserDataListeners();
+  navigatedInApp = false;
+  if (window.location.hash) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
   await logout();
   showStatus("Signed out.");
 }
