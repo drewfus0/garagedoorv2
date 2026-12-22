@@ -76,11 +76,11 @@ Standardize across Web and Android (light & dark):
 2. **Gated Android App config (`/appConfig/android`):**
    - Fields:
      - `playStoreUrl`: string (`https://play.google.com/...`, max 512 chars)
-     - `apkUrl`: optional string (`https://github.com/.../releases/download/...apk`, max 512 chars)
      - `versionName`: optional string (max 32 chars)
      - `notes`: optional string (max 500 chars)
    - `.read`: `auth != null && (root.child('accessControl/users').child(auth.uid).val() === true || root.child('accessControl/users').child(auth.uid).hasChildren(['role']))` (accepted users only; unallowlisted users cannot read it).
    - `.write`: global `admin` only.
+   - Note: Tester devices install via Google Play rather than sideloading APKs, so the Web `Android App` page surfaces only the gated Play Store link (no direct APK download link).
 3. **Tests:**
    - Add emulator rule tests in `firebase/tests/database.rules.test.mjs` covering:
      - Accepted users can read `/appConfig/android`; unauthenticated and non-allowlisted users are denied; only admins can write.
@@ -98,8 +98,8 @@ Standardize across Web and Android (light & dark):
 2. **Android App page (`#view-android-app`):**
    - Replace the bottom `#android-download` card on the dashboard with a dedicated view.
    - Describe the Android app + Android Auto features (LAN direct control, cloud fallback, Android Auto integration).
-   - Subscribe to `/appConfig/android` after the user is authorized; display the Play Store button (and optional direct APK link/version metadata if configured) and an admin-only collapsible editor to update the Play Store URL / release notes if desired.
-   - Keep the Play Store link completely absent when signed out or not allowlisted.
+   - Subscribe to `/appConfig/android` after the user is authorized; display the Play Store link button (and version/release notes if configured) plus an admin-only collapsible editor to update the Play Store URL / release notes.
+   - Keep the Play Store link completely absent when signed out or not allowlisted (no sideload APK link).
 3. **Account page (`#view-account`):**
    - Top section: **Your Account** card — display name, email, role (`Global Admin` / `Member`), UID + Copy button, summary of door permissions, **Request Door Access** button (for non-admins, with pending request banner), and **Sign out** button.
    - Below (for admins & device managers): existing **Pending Access Requests**, **Authorized Users**, **Adopt a Device** (admin), and **Add or Grant User by UID** sections (migrated from `#view-users`).
@@ -215,8 +215,8 @@ Add a dedicated Settings page accessed from each door card's gear button (with a
 
 ---
 
-## 5. Open Decisions to Confirm Before Implementing
+## 5. Confirmed Decisions
 
-1. **APK / `latest.json` visibility:** The Android sideload self-updater currently reads public `/apk/latest.json`. Should `/appConfig/android` store only the gated **Play Store testing link** (leaving `/apk/latest.json` for self-updates), or should direct APK links also be gated behind RTDB?
-2. **Web device rename:** Friendly Name is currently changed only over the ESP32 LAN API (`DeviceConfigScreen`). Is keeping device rename LAN-only (Android app on home WiFi) okay for now, or should we add a cloud-synced rename path later?
-3. **Who can edit Door Color & Icon:** Proposal is `ota_reboot`, `manage_users`, and `admin` (same tier as Settings). Confirm if `toggle`-only users should stay read-only.
+1. **Android App link:** `/appConfig/android` gates **only the Play Store link** (no sideloading APKs on tester devices).
+2. **Device rename:** Remains **LAN-only** (Android app on home WiFi).
+3. **Door Color & Icon edit permissions:** `ota_reboot`, `manage_users`, and `admin` (same tier as Settings); `toggle`-only users are read-only.
