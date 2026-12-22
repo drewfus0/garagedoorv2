@@ -623,8 +623,11 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
-            val allowCloud = !_uiState.value.offlineLanMode && _uiState.value.user != null
-            when (val outcome = repo.toggleDoor(device, allowCloudFallback = allowCloud)) {
+            val state = _uiState.value
+            val allowCloud = !state.offlineLanMode && state.user != null
+            val cloudOnline = state.presenceByDevice[device.id]?.online
+                ?: (device.updatedAtSec != null && ((System.currentTimeMillis() / 1000L) - device.updatedAtSec) <= 600L)
+            when (val outcome = repo.toggleDoor(device, allowCloudFallback = allowCloud, cloudOnline = cloudOnline)) {
                 is ToggleOutcome.Success -> {
                     val via = if (outcome.route == ControlRoute.LAN_DIRECT) "LAN Direct" else "Firebase Cloud"
                     _uiState.update {

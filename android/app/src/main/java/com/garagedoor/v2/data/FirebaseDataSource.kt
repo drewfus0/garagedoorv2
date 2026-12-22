@@ -26,6 +26,8 @@ interface CloudGarageApi {
     fun observeAllUsers(): Flow<List<UserAccessRecord>>
     fun observeAccessRequests(): Flow<List<AccessRequestRecord>>
     fun observeAndroidAppConfig(): Flow<AndroidAppConfig?> = flowOf(null)
+    /** False only when Firebase RTDB has explicitly reported `.info/connected == false`. */
+    fun isCloudConnected(): Boolean = true
     suspend fun syncDeviceDirectory(
         devices: List<DeviceDirectoryEntry>,
         existing: List<DeviceDirectoryEntry>
@@ -77,6 +79,21 @@ class FirebaseDataSource(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
     private val database: FirebaseDatabase = FirebaseDatabase.getInstance()
 ) : CloudGarageApi {
+
+    @Volatile
+    private var rtdbConnected: Boolean? = null
+
+    init {
+        database.getReference(".info/connected").addValueEventListener(object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                rtdbConnected = snapshot.getValue(Boolean::class.java) ?: false
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        })
+    }
+
+    override fun isCloudConnected(): Boolean = rtdbConnected != false
 
     private fun parseUserRecord(uid: String, snapshot: DataSnapshot): UserAccessRecord? {
         val raw = snapshot.value ?: return null

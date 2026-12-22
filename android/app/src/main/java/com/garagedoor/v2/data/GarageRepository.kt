@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 
 interface LocalSecretStore {
     fun getSecret(deviceId: String): String?
@@ -58,10 +59,10 @@ private fun isLegacySharedSecretId(storeId: String): Boolean =
     !storeId.endsWith("#user") && !storeId.endsWith("#ap")
 
 /**
- * Hybrid LAN-first, Cloud-fallback repository.
+ * Hybrid Cloud-first, LAN-fallback repository.
  * - Merges Firebase RTDB devices with mDNS-discovered LAN devices.
- * - Prefers LAN HMAC direct calls when on home WiFi for instant offline-capable actuation.
- * - Automatically falls back to Firebase RTDB when remote or if LAN call is unreachable.
+ * - Prefers Firebase RTDB for door toggles when online; falls back to direct LAN HMAC calls
+ *   when cloud fails, when a device is LAN-only, or in Offline LAN mode.
  */
 interface DoorUiCache {
     fun get(deviceId: String): DoorUi?
@@ -84,7 +85,8 @@ class GarageRepository(
     private val discoveredLanFlow: StateFlow<Map<String, DiscoveredLanDevice>>,
     private val secretStore: LocalSecretStore,
     private val uiCache: DoorUiCache = InMemoryDoorUiCache(),
-    private val clockEpochSec: () -> Long = { System.currentTimeMillis() / 1000L }
+    private val clockEpochSec: () -> Long = { System.currentTimeMillis() / 1000L },
+    private val cloudToggleTimeoutMs: Long = 2_500L
 ) {
     private data class CachedLanStatus(
         val dto: LocalStatusDto,
@@ -210,50 +212,65 @@ class GarageRepository(
         return result
     }
 
-    suspend fun toggleDoor(device: GarageDevice, allowCloudFallback: Boolean = true): ToggleOutcome {
+    suspend fun toggleDoor(
+        device: GarageDevice,
+        allowCloudFallback: Boolean = true,
+        cloudOnline: Boolean = true
+    ): ToggleOutcome {
         if (allowCloudFallback && !device.accessLevel.canToggle) {
             return ToggleOutcome.Error("No permission to toggle this door")
         }
 
         val endpoint = device.lanEndpoint
         val secret = device.lanCredential
+        val hasLanFallback = endpoint != null && !secret.isNullOrBlank()
 
-        // 1. Prefer direct LAN HMAC call when discovered on local WiFi with a known secret.
-        if (endpoint != null && !secret.isNullOrBlank()) {
-            val lanResult = localApi.toggle(endpoint, secret)
+        // 1. Prefer Firebase Realtime Database when signed in and the device is in cloud.
+        //    If LAN is available, skip cloud immediately when RTDB is disconnected or the device's
+        //    cloud presence is known offline, and bound the cloud write by cloudToggleTimeoutMs so
+        //    an internet outage falls back to LAN instead of hanging in Firebase's offline queue.
+        var cloudFailureMessage: String? = null
+        val shouldTryCloud = allowCloudFallback && device.inCloud &&
+            (!hasLanFallback || (cloudApi.isCloudConnected() && cloudOnline))
+        if (shouldTryCloud) {
+            val cloudResult = if (hasLanFallback) {
+                withTimeoutOrNull(cloudToggleTimeoutMs) {
+                    cloudApi.sendCommand(device.id, DeviceAction.TOGGLE)
+                }
+            } else {
+                cloudApi.sendCommand(device.id, DeviceAction.TOGGLE)
+            }
+            if (cloudResult != null && cloudResult.isSuccess) {
+                return ToggleOutcome.Success(ControlRoute.CLOUD_FIREBASE)
+            }
+            cloudFailureMessage = when {
+                cloudResult == null -> "Cloud toggle timed out"
+                else -> cloudResult.exceptionOrNull()?.message ?: "Cloud toggle failed"
+            }
+        }
+
+        // 2. Fallback to direct LAN HMAC call (also primary path in Offline LAN mode or for LAN-only devices).
+        if (hasLanFallback) {
+            val lanResult = localApi.toggle(endpoint!!, secret!!)
             if (lanResult is LocalCallResult.Error && lanResult.outcomeUnknown) {
-                // The device may already have pulsed the relay. A cloud retry would press the
-                // button a second time and stop or reverse the door, so stop here.
                 return ToggleOutcome.Unconfirmed(
                     "No confirmation from the door over LAN; it may have moved. Check the door before trying again."
                 )
             }
-            when (lanResult) {
-                is LocalCallResult.Success -> return ToggleOutcome.Success(ControlRoute.LAN_DIRECT)
-                is LocalCallResult.Cooldown -> return ToggleOutcome.Cooldown(lanResult.remainingMs)
-                is LocalCallResult.Unauthorized, is LocalCallResult.Error -> {
-                    if (!allowCloudFallback) {
-                        val msg = when (lanResult) {
-                            is LocalCallResult.Unauthorized -> lanResult.message
-                            is LocalCallResult.Error -> lanResult.message
-                            else -> "LAN toggle failed"
-                        }
-                        return ToggleOutcome.Error(msg)
-                    }
-                    // Fall through to Firebase RTDB fallback when LAN is unreachable or the key was revoked.
-                }
+            return when (lanResult) {
+                is LocalCallResult.Success -> ToggleOutcome.Success(ControlRoute.LAN_DIRECT)
+                is LocalCallResult.Cooldown -> ToggleOutcome.Cooldown(lanResult.remainingMs)
+                is LocalCallResult.Unauthorized -> ToggleOutcome.Error(lanResult.message)
+                is LocalCallResult.Error -> ToggleOutcome.Error(lanResult.message)
             }
         }
 
-        if (!allowCloudFallback) {
-            return ToggleOutcome.Error("Device not reachable on LAN and offline mode is active")
+        if (cloudFailureMessage != null) {
+            return ToggleOutcome.Error(cloudFailureMessage)
         }
-
-        // 2. Fallback to Firebase Realtime Database command channel.
-        val cloudResult = cloudApi.sendCommand(device.id, DeviceAction.TOGGLE)
-        return cloudResult.fold(
-            onSuccess = { ToggleOutcome.Success(ControlRoute.CLOUD_FIREBASE) },
-            onFailure = { ToggleOutcome.Error(it.message ?: "Cloud toggle failed") }
+        return ToggleOutcome.Error(
+            if (!allowCloudFallback) "Device not reachable on LAN and offline mode is active"
+            else "Device not reachable via Cloud or LAN"
         )
     }
 

@@ -9,6 +9,7 @@ import com.garagedoor.v2.local.LocalStatusDto
 import com.garagedoor.v2.local.SavedWifiNetworkDto
 import com.garagedoor.v2.local.ScannedWifiNetworkDto
 import com.garagedoor.v2.local.ToggleResponseDto
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -47,9 +48,12 @@ private class FakeLocalApi(
 }
 
 private class FakeCloudApi(
-    var sendResult: Result<String> = Result.success("cmd-1")
+    var sendResult: Result<String> = Result.success("cmd-1"),
+    var connected: Boolean = true,
+    var sendDelayMs: Long = 0L
 ) : CloudGarageApi {
     var sendCalls = 0
+    override fun isCloudConnected(): Boolean = connected
     override fun observeSelfAccess(): Flow<SelfAccessState> = flowOf(SelfAccessState.NotAllowlisted())
     override fun observeSelfAccessRequest(): Flow<AccessRequestRecord?> = flowOf(null)
     override fun observeDeviceDirectory(): Flow<List<DeviceDirectoryEntry>> = flowOf(emptyList())
@@ -63,6 +67,7 @@ private class FakeCloudApi(
     ) = Result.success(Unit)
     override suspend fun sendCommand(deviceId: String, action: DeviceAction): Result<String> {
         sendCalls++
+        if (sendDelayMs > 0L) delay(sendDelayMs)
         return sendResult
     }
     override suspend fun requestLanKey(deviceId: String) = Result.success(Unit)
@@ -111,54 +116,98 @@ class GarageRepositoryTest {
         rssi = -68,
         updatedAtSec = 1796945000,
         lastAckStatus = "executed",
-        lanUserKey = memberKey
+        lanUserKey = memberKey,
+        inCloud = true
     )
 
     @Test
-    fun prefersLanDirectWhenAvailable() = runTest {
+    fun prefersCloudWhenAvailable() = runTest {
         val local = FakeLocalApi()
         val cloud = FakeCloudApi()
         val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
 
         val outcome = repo.toggleDoor(testDevice)
-        assertEquals(ToggleOutcome.Success(ControlRoute.LAN_DIRECT), outcome)
-        assertEquals(1, local.toggleCalls)
-        assertEquals(0, cloud.sendCalls)
-    }
-
-    @Test
-    fun fallsBackToCloudWhenLanUnreachable() = runTest {
-        val local = FakeLocalApi(toggleResult = LocalCallResult.Error("Failed to connect"))
-        val cloud = FakeCloudApi()
-        val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
-
-        val outcome = repo.toggleDoor(testDevice)
         assertEquals(ToggleOutcome.Success(ControlRoute.CLOUD_FIREBASE), outcome)
-        assertEquals(1, local.toggleCalls)
+        assertEquals(0, local.toggleCalls)
         assertEquals(1, cloud.sendCalls)
     }
 
     @Test
-    fun doesNotFallBackToCloudWhenLanToggleOutcomeUnknown() = runTest {
+    fun fallsBackToLanWhenCloudFails() = runTest {
+        val local = FakeLocalApi()
+        val cloud = FakeCloudApi(sendResult = Result.failure(RuntimeException("Offline")))
+        val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
+
+        val outcome = repo.toggleDoor(testDevice)
+        assertEquals(ToggleOutcome.Success(ControlRoute.LAN_DIRECT), outcome)
+        assertEquals(1, cloud.sendCalls)
+        assertEquals(1, local.toggleCalls)
+    }
+
+    @Test
+    fun usesLanDirectInOfflineModeAndReportsUnconfirmedWhenOutcomeUnknown() = runTest {
         val local = FakeLocalApi(toggleResult = LocalCallResult.Error("read timeout", outcomeUnknown = true))
         val cloud = FakeCloudApi()
         val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
 
-        val outcome = repo.toggleDoor(testDevice)
+        val outcome = repo.toggleDoor(testDevice, allowCloudFallback = false)
         assertTrue(outcome is ToggleOutcome.Unconfirmed)
         assertEquals(1, local.toggleCalls)
         assertEquals(0, cloud.sendCalls)
     }
 
     @Test
-    fun fallsBackToCloudWhenLanRejectsSignature() = runTest {
-        val local = FakeLocalApi(toggleResult = LocalCallResult.Unauthorized("HMAC authentication rejected"))
-        val cloud = FakeCloudApi()
+    fun returnsCloudErrorWhenCloudFailsAndLanUnavailable() = runTest {
+        val local = FakeLocalApi()
+        val cloud = FakeCloudApi(sendResult = Result.failure(RuntimeException("Network error")))
+        val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
+
+        val outcome = repo.toggleDoor(testDevice.copy(lanEndpoint = null))
+        assertEquals(ToggleOutcome.Error("Network error"), outcome)
+        assertEquals(1, cloud.sendCalls)
+        assertEquals(0, local.toggleCalls)
+    }
+
+    @Test
+    fun skipsCloudAndUsesLanWhenRtdbDisconnected() = runTest {
+        val local = FakeLocalApi()
+        val cloud = FakeCloudApi(connected = false)
         val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
 
         val outcome = repo.toggleDoor(testDevice)
-        assertEquals(ToggleOutcome.Success(ControlRoute.CLOUD_FIREBASE), outcome)
+        assertEquals(ToggleOutcome.Success(ControlRoute.LAN_DIRECT), outcome)
+        assertEquals(0, cloud.sendCalls)
+        assertEquals(1, local.toggleCalls)
+    }
+
+    @Test
+    fun skipsCloudAndUsesLanWhenDeviceCloudPresenceIsOffline() = runTest {
+        val local = FakeLocalApi()
+        val cloud = FakeCloudApi(connected = true)
+        val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
+
+        val outcome = repo.toggleDoor(testDevice, cloudOnline = false)
+        assertEquals(ToggleOutcome.Success(ControlRoute.LAN_DIRECT), outcome)
+        assertEquals(0, cloud.sendCalls)
+        assertEquals(1, local.toggleCalls)
+    }
+
+    @Test
+    fun fallsBackToLanWhenCloudTimesOut() = runTest {
+        val local = FakeLocalApi()
+        val cloud = FakeCloudApi(sendDelayMs = 5_000L)
+        val repo = GarageRepository(
+            local,
+            cloud,
+            MutableStateFlow(emptyMap()),
+            InMemorySecretStore(),
+            cloudToggleTimeoutMs = 100L
+        )
+
+        val outcome = repo.toggleDoor(testDevice)
+        assertEquals(ToggleOutcome.Success(ControlRoute.LAN_DIRECT), outcome)
         assertEquals(1, cloud.sendCalls)
+        assertEquals(1, local.toggleCalls)
     }
 
     @Test
@@ -198,7 +247,7 @@ class GarageRepositoryTest {
         assertTrue(devices[0].canUseLan)
         assertEquals(userKey, devices[0].lanCredential)
         assertEquals(userKey, store.getSecret(userKeyStoreId("8f55fa")))
-        repo.toggleDoor(devices[0])
+        repo.toggleDoor(devices[0], allowCloudFallback = false)
         assertEquals(userKey, local.lastToggleSecret)
 
         // Offline: the cached key still works.
@@ -239,12 +288,12 @@ class GarageRepositoryTest {
     }
 
     @Test
-    fun lanCooldownDoesNotFallBackToCloud() = runTest {
+    fun lanCooldownReturnsCooldownInOfflineMode() = runTest {
         val local = FakeLocalApi(toggleResult = LocalCallResult.Cooldown(2500L))
         val cloud = FakeCloudApi()
         val repo = GarageRepository(local, cloud, MutableStateFlow(emptyMap()), InMemorySecretStore())
 
-        val outcome = repo.toggleDoor(testDevice)
+        val outcome = repo.toggleDoor(testDevice, allowCloudFallback = false)
         assertEquals(ToggleOutcome.Cooldown(2500L), outcome)
         assertEquals(1, local.toggleCalls)
         assertEquals(0, cloud.sendCalls)
