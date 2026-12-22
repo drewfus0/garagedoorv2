@@ -77,9 +77,15 @@ void updateStatusLed(uint32_t nowMs) {
         return;
     }
 
-    // Connected STA: brief heartbeat flash every 5 seconds (double-blip if Firebase connected).
+    // Connected STA, adopted, and online in Firebase: keep LED off (no periodic heartbeat blink).
+    if (gConfigStore.isEnrolled() && gCloud.isConnected()) {
+        digitalWrite(PIN_STATUS_LED, STATUS_LED_OFF);
+        return;
+    }
+
+    // Connected STA but waiting for adoption or cloud connection: brief single blip every 5 seconds.
     uint32_t phase = nowMs % 5000U;
-    bool on = (phase < 60U) || (gCloud.isConnected() && phase >= 160U && phase < 220U);
+    bool on = phase < 60U;
     digitalWrite(PIN_STATUS_LED, on ? STATUS_LED_ON : STATUS_LED_OFF);
 }
 
