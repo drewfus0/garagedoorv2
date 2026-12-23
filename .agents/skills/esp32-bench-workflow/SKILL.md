@@ -80,6 +80,7 @@ LAN_UID="<uid>" ./scripts/test-local-api.sh garage-<deviceId>.local "<lanKey>" P
 ```
 An enrolled device answers `401` to the setup secret.
 `POST /api/v1/toggle` pulses the real relay. Confirm with the user before toggling a door that is installed.
+**Do not use device `9cba9d` for testing** — it is installed on a live garage door.
 
 ### Enrolling a New Controller
 `./scripts/flash-device.sh --port COMx` flashes and prints the device ID and setup WiFi password; then use the

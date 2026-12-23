@@ -37,6 +37,9 @@ Project runbooks live in `.agents/skills/` (not auto-loaded by every agent, so r
 ## Safety-critical code
 - The relay drives a real garage door. Never add retries or fallbacks that could send a second toggle
   when the first may already have reached the device (see `LocalCallResult.Error.outcomeUnknown`).
+- **Installed live devices — DO NOT use for testing:**
+  - `9cba9d`: installed on a real garage door. Never target it with test toggles, reboots, factory resets,
+    experimental OTA updates, or LAN API tests.
 - Only `syncRelayOutput()` in `firmware/src/main.cpp` may call `relay_controller_tick()`; it starts the pulse timer
   in the same call that drives the pin.
 - When a change reduces someone's access, send `lan_recheck` to the affected devices so they revoke or
