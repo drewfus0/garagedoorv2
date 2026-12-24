@@ -126,7 +126,19 @@ class GarageRepository(
                 }
             }
 
-            val allIds = (cloudById.keys + lanMap.keys).sorted()
+            // Only show doors the user has access to:
+            // - Cloud connected: Firebase grants are authoritative (LAN discovery still enriches them).
+            // - Permission denied: show nothing.
+            // - Offline / loading / error: only LAN-discovered doors with a cached per-user LAN key.
+            val allIds = when (cloudState) {
+                is CloudSyncState.Connected -> cloudById.keys.sorted()
+                is CloudSyncState.PermissionDenied -> emptyList()
+                is CloudSyncState.Idle,
+                is CloudSyncState.Loading,
+                is CloudSyncState.Error -> lanMap.keys
+                    .filter { !secretStore.getSecret(userKeyStoreId(it)).isNullOrBlank() }
+                    .sorted()
+            }
             val merged = allIds.map { id ->
                 val cloud = cloudById[id]
                 val lan = lanMap[id]

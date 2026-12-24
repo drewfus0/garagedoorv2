@@ -493,4 +493,78 @@ class GarageRepositoryTest {
         assertEquals(0, local.toggleCalls)
         assertEquals(0, cloud.sendCalls)
     }
+
+    @Test
+    fun hidesUngrantedLanDevicesWhenCloudConnected() = runTest {
+        val store = InMemorySecretStore()
+        // Even if a stale cached key existed for an ungranted door, cloud grants are authoritative.
+        store.saveCloudSecret(userKeyStoreId("9cba9d"), memberKey)
+        val lanFlow = MutableStateFlow(
+            mapOf(
+                "8f55fa" to DiscoveredLanDevice(
+                    deviceId = "8f55fa",
+                    serviceName = "garage-8f55fa",
+                    endpoint = LanEndpoint("192.168.1.120", 80),
+                    firmwareVersion = "2.1.0"
+                ),
+                "9cba9d" to DiscoveredLanDevice(
+                    deviceId = "9cba9d",
+                    serviceName = "garage-9cba9d",
+                    endpoint = LanEndpoint("192.168.1.121", 80),
+                    firmwareVersion = "2.1.0"
+                )
+            )
+        )
+        val cloudFlow = flowOf(
+            CloudSyncState.Connected(
+                listOf(
+                    CloudDeviceSnapshot(
+                        id = "8f55fa",
+                        name = "Main Garage",
+                        doorState = DoorState.CLOSED,
+                        accessLevel = DeviceAccessLevel.TOGGLE,
+                        lanUserKey = memberKey
+                    )
+                )
+            )
+        )
+
+        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), lanFlow, store)
+        val (_, devices) = repo.observeMergedDevices(cloudFlow).first()
+        assertEquals(listOf("8f55fa"), devices.map { it.id })
+        assertTrue(devices[0].canUseLan)
+    }
+
+    @Test
+    fun offlineModeShowsOnlyLanDevicesWithCachedUserKey() = runTest {
+        val store = InMemorySecretStore()
+        store.saveCloudSecret(userKeyStoreId("8f55fa"), memberKey)
+        val lanFlow = MutableStateFlow(
+            mapOf(
+                "8f55fa" to DiscoveredLanDevice(
+                    deviceId = "8f55fa",
+                    serviceName = "garage-8f55fa",
+                    endpoint = LanEndpoint("192.168.1.120", 80),
+                    firmwareVersion = "2.1.0"
+                ),
+                "9cba9d" to DiscoveredLanDevice(
+                    deviceId = "9cba9d",
+                    serviceName = "garage-9cba9d",
+                    endpoint = LanEndpoint("192.168.1.121", 80),
+                    firmwareVersion = "2.1.0"
+                )
+            )
+        )
+
+        val repo = GarageRepository(FakeLocalApi(), FakeCloudApi(), lanFlow, store)
+
+        val (_, offlineDevices) = repo.observeMergedDevices(flowOf(CloudSyncState.Error("offline"))).first()
+        assertEquals(listOf("8f55fa"), offlineDevices.map { it.id })
+
+        val (_, idleDevices) = repo.observeMergedDevices(flowOf(CloudSyncState.Idle)).first()
+        assertEquals(listOf("8f55fa"), idleDevices.map { it.id })
+
+        val (_, deniedDevices) = repo.observeMergedDevices(flowOf(CloudSyncState.PermissionDenied)).first()
+        assertTrue(deniedDevices.isEmpty())
+    }
 }
