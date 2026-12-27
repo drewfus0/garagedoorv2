@@ -292,5 +292,8 @@ class GarageRepository(
     suspend fun triggerLocalOta(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit> =
         localApi.triggerOta(endpoint, secret)
 
+    suspend fun triggerLocalReboot(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit> =
+        localApi.reboot(endpoint, secret)
+
     fun localApi(): LocalGarageApi = localApi
 }

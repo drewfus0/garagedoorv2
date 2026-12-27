@@ -204,6 +204,7 @@ private fun GarageRoot(vm: GarageViewModel = viewModel()) {
                         state = state,
                         onToggle = vm::toggleDevice,
                         onOpenConfig = vm::openDeviceConfig,
+                        onRecoverLanReboot = { device -> vm.requestCloudAction(device, com.garagedoor.v2.data.DeviceAction.REBOOT) },
                         onSignIn = vm::exitOfflineLanMode,
                         onDismissStatus = vm::clearStatusMessage,
                         onPresenceTick = vm::presenceTick,

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -31,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -74,12 +76,14 @@ fun DashboardScreen(
     state: GarageUiState,
     onToggle: (GarageDevice) -> Unit,
     onOpenConfig: (String) -> Unit,
+    onRecoverLanReboot: (GarageDevice) -> Unit = {},
     onSignIn: () -> Unit,
     onDismissStatus: () -> Unit,
     onPresenceTick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    var pendingRebootDevice by remember { mutableStateOf<GarageDevice?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000L) }
     LaunchedEffect(lifecycleOwner) {
@@ -108,6 +112,32 @@ fun DashboardScreen(
 
     val userNames = remember(state.allUsers) {
         state.allUsers.associate { u -> u.uid to u.displayName.ifBlank { u.email }.ifBlank { "another user" } }
+    }
+
+    pendingRebootDevice?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRebootDevice = null },
+            title = { Text("Reboot ${target.name} over WiFi?") },
+            text = {
+                Text(
+                    "${target.name} is offline in the cloud but reachable on your local WiFi. " +
+                        "Rebooting restarts the controller cleanly with the garage relay de-energized."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingRebootDevice = null
+                    onRecoverLanReboot(target)
+                }) {
+                    Text("Reboot")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRebootDevice = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -176,7 +206,8 @@ fun DashboardScreen(
                         offlineLanMode = state.offlineLanMode,
                         allowCloudActions = !state.offlineLanMode && state.user != null,
                         onToggle = { onToggle(device) },
-                        onOpenConfig = { onOpenConfig(device.id) }
+                        onOpenConfig = { onOpenConfig(device.id) },
+                        onRequestLanReboot = { pendingRebootDevice = device }
                     )
                 }
             }
@@ -197,7 +228,8 @@ private fun DeviceCard(
     offlineLanMode: Boolean,
     allowCloudActions: Boolean,
     onToggle: () -> Unit,
-    onOpenConfig: () -> Unit
+    onOpenConfig: () -> Unit,
+    onRequestLanReboot: () -> Unit
 ) {
     val canToggle = offlineLanMode || device.accessLevel.canToggle
     val cloudOnline = !offlineLanMode && device.inCloud && (presence?.online ?: device.isOnline(nowSec))
@@ -385,6 +417,27 @@ private fun DeviceCard(
                                 else -> "Toggle Garage Door"
                             }
                         )
+                    }
+                }
+
+                // Proactive recovery actions for ota_reboot+ users when a door is offline in Cloud.
+                if (!offlineLanMode && device.accessLevel.canOtaReboot && !cloudOnline && !cloudChecking) {
+                    if (localOnline) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onRequestLanReboot,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cloud Offline · Reboot over WiFi")
+                        }
+                    } else if (!device.lanCredential.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onOpenConfig,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Recover via Setup AP")
+                        }
                     }
                 }
             }

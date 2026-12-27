@@ -380,9 +380,10 @@ fun DeviceConfigScreen(
 
             // Maintenance actions (OTA, Reboot, Re-check LAN Keys)
             val showOta = canOtaReboot && (device.canUseLan || allowCloudActions)
-            val showReboot = showOta && allowCloudActions
+            val canLocalReboot = (device.canUseLan || isApRecoveryConnected) && !device.lanCredential.isNullOrBlank()
+            val showReboot = canOtaReboot && (canLocalReboot || allowCloudActions)
             val showRecheck = allowCloudActions && device.accessLevel.canManageUsers
-            if (showOta || showRecheck) {
+            if (showOta || showReboot || showRecheck) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Maintenance", style = MaterialTheme.typography.titleMedium)

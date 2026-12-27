@@ -669,6 +669,40 @@ class GarageViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
             }
+            if (action == DeviceAction.REBOOT) {
+                val target = configTarget(device)
+                val secret = device.lanCredential
+                if (target != null && !secret.isNullOrBlank()) {
+                    val (api, endpoint) = target
+                    val viaAp = apRecoveryDeviceId == device.id
+                    when (val lanRes = api.reboot(endpoint, secret)) {
+                        is LocalCallResult.Success -> {
+                            if (viaAp) disconnectFromDeviceAp()
+                            _uiState.update {
+                                it.copy(
+                                    statusMessage = "${device.name}: Rebooting via ${if (viaAp) "Device AP" else "LAN"}"
+                                )
+                            }
+                            return@launch
+                        }
+                        is LocalCallResult.Unauthorized,
+                        is LocalCallResult.Cooldown,
+                        is LocalCallResult.Error -> {
+                            if (viaAp || _uiState.value.offlineLanMode) {
+                                val msg = when (lanRes) {
+                                    is LocalCallResult.Unauthorized -> lanRes.message
+                                    is LocalCallResult.Cooldown -> "Device busy, try again"
+                                    is LocalCallResult.Error -> lanRes.message
+                                    else -> "Local reboot failed"
+                                }
+                                _uiState.update { it.copy(statusMessage = "${device.name}: $msg") }
+                                return@launch
+                            }
+                            // Fall through to Cloud reboot (e.g. older firmware without /api/v1/reboot).
+                        }
+                    }
+                }
+            }
             val result = repo.sendCloudAction(device.id, action)
             _uiState.update {
                 it.copy(

@@ -26,6 +26,7 @@ private class FakeLocalApi(
     var statusResult: LocalCallResult<LocalStatusDto> = LocalCallResult.Success(LocalStatusDto())
 ) : LocalGarageApi {
     var toggleCalls = 0
+    var rebootCalls = 0
     var lastToggleSecret: String? = null
     override suspend fun getInfo(endpoint: LanEndpoint) = LocalCallResult.Error("unused")
     override suspend fun getStatus(endpoint: LanEndpoint, secret: String) = statusResult
@@ -45,6 +46,10 @@ private class FakeLocalApi(
     override suspend fun updateDevice(endpoint: LanEndpoint, secret: String, name: String?, sensorInverted: Boolean?) =
         LocalCallResult.Success(Unit)
     override suspend fun triggerOta(endpoint: LanEndpoint, secret: String) = LocalCallResult.Success(Unit)
+    override suspend fun reboot(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit> {
+        rebootCalls++
+        return LocalCallResult.Success(Unit)
+    }
 }
 
 private class FakeCloudApi(
@@ -566,5 +571,15 @@ class GarageRepositoryTest {
 
         val (_, deniedDevices) = repo.observeMergedDevices(flowOf(CloudSyncState.PermissionDenied)).first()
         assertTrue(deniedDevices.isEmpty())
+    }
+
+    @Test
+    fun triggerLocalRebootCallsLocalApi() = runTest {
+        val local = FakeLocalApi()
+        val repo = GarageRepository(local, FakeCloudApi(), MutableStateFlow(emptyMap()), InMemorySecretStore())
+
+        val result = repo.triggerLocalReboot(LanEndpoint("192.168.1.120", 80), memberKey)
+        assertTrue(result is LocalCallResult.Success)
+        assertEquals(1, local.rebootCalls)
     }
 }

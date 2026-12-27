@@ -46,6 +46,7 @@ interface LocalGarageApi {
         sensorInverted: Boolean? = null
     ): LocalCallResult<Unit>
     suspend fun triggerOta(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit>
+    suspend fun reboot(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit>
 }
 
 class LocalApiClient(
@@ -300,4 +301,7 @@ class LocalApiClient(
 
     override suspend fun triggerOta(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit> =
         executeSigned(endpoint, secret, "POST", listOf("api", "v1", "ota", "update"), emptyMap<String, String>()) { }
+
+    override suspend fun reboot(endpoint: LanEndpoint, secret: String): LocalCallResult<Unit> =
+        executeSigned(endpoint, secret, "POST", listOf("api", "v1", "reboot"), emptyMap<String, String>()) { }
 }
