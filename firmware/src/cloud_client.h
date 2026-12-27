@@ -52,6 +52,8 @@ public:
     void onStreamEvent(const String &event, const String &path, const String &payload);
     // Called from the Firebase result callback for self-registration / adoption requests.
     void onAdoptionResult(const String &tag, const String *payload, const String &error);
+    // Called from the Firebase result callback when a cloud write or stream event succeeds.
+    void onCloudActivityOk();
 
 private:
     bool hasCredentials() const;
@@ -161,7 +163,10 @@ private:
 
     bool otaRequested_ = false;
     bool rebootRequested_ = false;
+    bool watchdogRebootRequested_ = false;
     uint32_t rebootRequestedAtMs_ = 0;
+    uint32_t lastCloudOkMs_ = 0;
+    bool cloudSilenceRestarted_ = false;
     bool factoryResetRequested_ = false;
     bool factoryResetKeepWifi_ = true;
     uint32_t factoryResetRequestedAtMs_ = 0;

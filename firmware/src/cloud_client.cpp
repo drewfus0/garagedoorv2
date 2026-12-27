@@ -16,6 +16,8 @@
 namespace {
 constexpr time_t MIN_VALID_EPOCH_SEC = 1700000000L; // Nov 2023
 constexpr uint32_t HEARTBEAT_INTERVAL_MS = 5UL * 60UL * 1000UL;
+constexpr uint32_t CLOUD_SILENCE_RESTART_MS = 15UL * 60UL * 1000UL;
+constexpr uint32_t CLOUD_SILENCE_REBOOT_MS = 30UL * 60UL * 1000UL;
 constexpr uint32_t REBOOT_DELAY_MS = 1500U;
 // At most one pong per interval: a burst of pings (many viewers, or a buggy client) costs one write.
 // A ping inside the interval is answered when it ends (newest id wins), never dropped, so viewers'
@@ -124,6 +126,10 @@ static void onFirebaseResult(AsyncResult &aResult) {
                     gActiveCloudClient->onStreamEvent(event, path, payload);
                 }
             }
+        } else if (gActiveCloudClient != nullptr && !aResult.isError() &&
+                   (aResult.uid() == "setState" || aResult.uid() == "setMeta" ||
+                    aResult.uid() == "setAck" || aResult.uid() == "setPong")) {
+            gActiveCloudClient->onCloudActivityOk();
         }
     }
 }
@@ -243,6 +249,10 @@ bool CloudClient::consumeOtaRequested() {
 }
 
 bool CloudClient::consumeRebootRequested() {
+    if (watchdogRebootRequested_) {
+        watchdogRebootRequested_ = false;
+        return true;
+    }
     if (rebootRequested_ &&
         !ackPending_ &&
         (impl_ == nullptr || impl_->restClient.taskCount() == 0) &&
@@ -251,6 +261,11 @@ bool CloudClient::consumeRebootRequested() {
         return true;
     }
     return false;
+}
+
+void CloudClient::onCloudActivityOk() {
+    lastCloudOkMs_ = millis();
+    cloudSilenceRestarted_ = false;
 }
 
 bool CloudClient::consumeFactoryResetRequested(bool &outKeepWifi) {
@@ -688,6 +703,8 @@ void CloudClient::loop() {
 
     if (!wasStaConnected_) {
         wasStaConnected_ = true;
+        lastCloudOkMs_ = millis();
+        cloudSilenceRestarted_ = false;
         if (started_ && initialPublished_) {
             // WiFi STA reconnected after an outage: drop any stale TLS sockets and refresh IP/state.
             pauseCommandStream();
@@ -744,6 +761,25 @@ void CloudClient::loop() {
 
     impl_->app.loop();
     ready_ = impl_->app.ready();
+
+    // Cloud-silence self-recovery: if an enrolled device stays connected to WiFi with no
+    // successful cloud write or stream keep-alive for 15 min, restart CloudClient; after 30 min,
+    // schedule a clean reboot (checked in main.cpp only when the relay is idle).
+    if (store_->config().firebase.adopted && lastCloudOkMs_ != 0U) {
+        uint32_t silenceMs = (uint32_t)(millis() - lastCloudOkMs_);
+        if (!cloudSilenceRestarted_ && silenceMs >= CLOUD_SILENCE_RESTART_MS) {
+            Serial.println(F("[cloud] No cloud activity for 15 min while WiFi is up; restarting CloudClient"));
+            cloudSilenceRestarted_ = true;
+            stop();
+            resume();
+            return;
+        }
+        if (cloudSilenceRestarted_ && silenceMs >= CLOUD_SILENCE_REBOOT_MS) {
+            Serial.println(F("[cloud] No cloud activity for 30 min; scheduling recovery reboot"));
+            watchdogRebootRequested_ = true;
+            return;
+        }
+    }
 
     // Re-check immediately in case an SSE command just energized the relay inside app.loop().
     if (!ready_ || (relay_ != nullptr && relay_controller_is_energized(relay_))) {

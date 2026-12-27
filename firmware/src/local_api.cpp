@@ -2,10 +2,29 @@
 
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include <esp_system.h>
 
 #include "version.h"
 
 namespace {
+constexpr uint32_t LAN_REBOOT_GRACE_MS = 300U;
+
+const char *resetReasonStr(esp_reset_reason_t reason) {
+    switch (reason) {
+        case ESP_RST_POWERON:   return "poweron";
+        case ESP_RST_EXT:       return "ext";
+        case ESP_RST_SW:        return "sw";
+        case ESP_RST_PANIC:     return "panic";
+        case ESP_RST_INT_WDT:   return "int_wdt";
+        case ESP_RST_TASK_WDT:  return "task_wdt";
+        case ESP_RST_WDT:       return "wdt";
+        case ESP_RST_DEEPSLEEP: return "deepsleep";
+        case ESP_RST_BROWNOUT:  return "brownout";
+        case ESP_RST_SDIO:      return "sdio";
+        default:                return "unknown";
+    }
+}
+
 const char *encryptionToStr(wifi_auth_mode_t enc) {
     switch (enc) {
         case WIFI_AUTH_OPEN:            return "open";
@@ -229,6 +248,7 @@ void LocalApi::begin(
     server_.on("/api/v1/wifi/networks", HTTP_DELETE, [this]() { handleWifiDelete(); });
     server_.on("/api/v1/device", HTTP_POST, [this]() { handleDeviceUpdate(); });
     server_.on("/api/v1/ota/update", HTTP_POST, [this]() { handleOtaUpdate(); });
+    server_.on("/api/v1/reboot", HTTP_POST, [this]() { handleReboot(); });
     // OS connectivity checks from phones and laptops on the setup network. Answering them explicitly
     // (redirect to the setup page) avoids the core's "request handler not found" log on every probe
     // and makes the captive-portal page pop up.
@@ -250,6 +270,14 @@ bool LocalApi::consumeOtaRequested() {
     bool req = otaRequested_;
     otaRequested_ = false;
     return req;
+}
+
+bool LocalApi::consumeRebootRequested() {
+    if (rebootRequested_ && (uint32_t)(millis() - rebootRequestedAtMs_) >= LAN_REBOOT_GRACE_MS) {
+        rebootRequested_ = false;
+        return true;
+    }
+    return false;
 }
 
 bool LocalApi::consumeDoorStateChanged() {
@@ -432,6 +460,7 @@ void LocalApi::handleStatus() {
     doc["ssid"] = wifi_->currentSsid();
     doc["ip"] = wifi_->currentIp();
     doc["firebaseConnected"] = firebaseConnected_;
+    doc["resetReason"] = resetReasonStr(esp_reset_reason());
     doc["sensorInverted"] = store_->config().sensorInverted;
     doc["relayActive"] = relay_controller_is_energized(relay_);
     doc["cooldownRemainingMs"] = relay_controller_cooldown_remaining_ms(relay_, nowMs);
@@ -716,6 +745,25 @@ void LocalApi::handleOtaUpdate() {
     otaRequested_ = true;
     JsonDocument resp;
     resp["status"] = "scheduled";
+    String out;
+    serializeJson(resp, out);
+    sendJson(202, out);
+}
+
+void LocalApi::handleReboot() {
+    String body = server_.arg("plain");
+    if (!verifyHmac("POST", "/api/v1/reboot", body, LAN_LEVEL_OTA_REBOOT)) {
+        return;
+    }
+    if (relay_controller_is_energized(relay_)) {
+        sendError(503, "relay_busy", "Cannot reboot while relay pulse is active");
+        return;
+    }
+
+    rebootRequested_ = true;
+    rebootRequestedAtMs_ = millis();
+    JsonDocument resp;
+    resp["status"] = "rebooting";
     String out;
     serializeJson(resp, out);
     sendJson(202, out);

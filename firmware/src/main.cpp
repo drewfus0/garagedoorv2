@@ -1,5 +1,7 @@
 #include <Arduino.h>
 #include <WiFiClientSecure.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 
 #include "cloud_client.h"
 #include "config_store.h"
@@ -27,6 +29,8 @@ uint32_t gLastTouchSampleMs = 0;
 bool gLastRelayState = false;
 
 constexpr uint32_t TOUCH_SAMPLE_INTERVAL_MS = 50U;
+// Hardware task watchdog for loop(); safely above TLS_HANDSHAKE_TIMEOUT_SEC (15 s) and WiFi scans.
+constexpr uint32_t LOOP_WDT_TIMEOUT_SEC = 60U;
 
 void syncRelayOutput(uint32_t nowMs) {
     bool energize = relay_controller_tick(&gRelay, nowMs);
@@ -125,6 +129,9 @@ void runVerifiedOta() {
     // Ensure relay is idle and de-energized before starting OTA.
     digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
 
+    // Pause the loop watchdog while streaming/erasing flash; re-add if OTA returns without rebooting.
+    esp_task_wdt_delete(nullptr);
+
     // Close the Firebase TLS sessions so the OTA download is the only network work in flight.
     gCloud.stop();
     delay(50);
@@ -134,6 +141,7 @@ void runVerifiedOta() {
 
     // If OTA did not reboot (already up-to-date or aborted safely), resume cloud sync.
     gCloud.resume();
+    esp_task_wdt_add(nullptr);
 }
 } // namespace
 
@@ -150,7 +158,9 @@ void setup() {
     Serial.begin(115200);
     delay(50);
     Serial.println();
-    Serial.printf("[boot] Garage Door Controller v%s\n", FIRMWARE_VERSION);
+    Serial.printf("[boot] Garage Door Controller v%s (resetReason=%d)\n",
+                  FIRMWARE_VERSION,
+                  static_cast<int>(esp_reset_reason()));
 
     relay_controller_init(&gRelay, RELAY_DEFAULT_PULSE_MS, RELAY_DEFAULT_COOLDOWN_MS);
 
@@ -194,9 +204,13 @@ void setup() {
     // Pinned Root CAs (root_certs.h) shared by CloudClient and OtaUpdater; never setInsecure().
     gCloud.begin(&gConfigStore, &gWifi, &gRelay, &gDoorSensor, ROOT_CA_BUNDLE_PEM);
     gOta.begin(ROOT_CA_BUNDLE_PEM);
+
+    esp_task_wdt_init(LOOP_WDT_TIMEOUT_SEC, true);
+    esp_task_wdt_add(nullptr);
 }
 
 void loop() {
+    esp_task_wdt_reset();
     uint32_t nowMs = millis();
 
     // 1. Relay state machine (non-blocking 300 ms pulse + 300 ms cooldown).
@@ -263,9 +277,10 @@ void loop() {
             delay(100);
             ESP.restart();
         }
-        if (gCloud.consumeRebootRequested()) {
+        if (gCloud.consumeRebootRequested() || gLocalApi.consumeRebootRequested()) {
             digitalWrite(PIN_GARAGE_RELAY, RELAY_INACTIVE_LEVEL);
-            Serial.println(F("[boot] Restarting per cloud reboot command..."));
+            gCloud.stop();
+            Serial.println(F("[boot] Restarting per reboot/recovery request..."));
             Serial.flush();
             delay(100);
             ESP.restart();

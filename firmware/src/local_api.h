@@ -25,6 +25,7 @@ public:
 
     void setFirebaseConnected(bool connected) { firebaseConnected_ = connected; }
     bool consumeOtaRequested();
+    bool consumeRebootRequested();
     bool consumeDoorStateChanged();
     bool consumeMetaChanged();
     bool consumeCloudCredentialsChanged();
@@ -52,6 +53,7 @@ private:
     void handleWifiDelete();
     void handleDeviceUpdate();
     void handleOtaUpdate();
+    void handleReboot();
     void handleNotFound();
 
     WebServer server_;
@@ -62,6 +64,8 @@ private:
     DoorSensor *sensor_ = nullptr;
     bool firebaseConnected_ = false;
     bool otaRequested_ = false;
+    bool rebootRequested_ = false;
+    uint32_t rebootRequestedAtMs_ = 0;
     bool doorStateChanged_ = false;
     bool metaChanged_ = false;
     bool cloudCredentialsChanged_ = false;
