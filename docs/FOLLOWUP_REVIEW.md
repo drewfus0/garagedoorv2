@@ -4,6 +4,13 @@ Items identified during the project review that were deferred from the initial H
 
 ## Medium Priority
 
+- [ ] **Firmware hardware watchdog & cloud-silence auto-reboot recovery** (`firmware/src/main.cpp`, `firmware/src/cloud_client.cpp`, `firmware/src/wifi_service.cpp`)
+  - **Context:** Observed on live device `9cba9d` (2026-12-26 01:07 AEDT, after 57.7 h uptime): stopped sending 5-min heartbeats and aged off UniFi WiFi 15m 33s later without reconnecting.
+  - **Idea:**
+    - Enable the ESP32 Task Watchdog (`esp_task_wdt_init` / `esp_task_wdt_add(NULL)` + `esp_task_wdt_reset()` in `loop()`, timeout > `TLS_HANDSHAKE_TIMEOUT_SEC`, e.g. 30–60 s) so a hard hang in TLS/WiFi/FirebaseClient forces a clean reboot.
+    - Add a `CloudClient` health timer: if WiFi STA is connected and the device is adopted, but no `setState` write succeeds (or `app.ready()` stays `false` / `restClient.taskCount()` stays non-zero) for e.g. 15 minutes, restart `CloudClient` (`stop()` + `resume()`); if still unrecovered after e.g. 30 minutes (and relay is idle, never during a pulse), call `ESP.restart()`.
+    - Log `esp_reset_reason()` on boot (and optionally publish it in `/devices/<id>/meta`) so future unexpected resets or WDT trips are visible in Firebase without needing physical UART access.
+
 - [x] **Android mDNS resolution edge cases** (`android/app/src/main/java/com/garagedoor/v2/local/NsdDiscoveryManager.kt`)
   - **Impact:** On Android 14+ (API 34+), `info.hostAddresses.firstOrNull()` can return an IPv6 link-local address (`fe80::...%wlan0`), breaking OkHttp LAN calls against ESP8266. On Android 8–13 (API 26–33), concurrent `NsdManager.resolveService()` calls on multi-door LANs can fail with `FAILURE_ALREADY_ACTIVE`. Also, active `ServiceInfoCallback` instances should be tracked and unregistered in `stop()`.
   - **Resolution:** Added `selectPreferredHostAddress()` (preferring IPv4 and skipping link-local IPv6), tracked and unregistered active `ServiceInfoCallback` instances in `stopDiscoveryInternal()`, serialized legacy `resolveService()` calls through a deduplicated queue, and added unit tests in `NsdDiscoveryManagerTest.kt`.
